@@ -17,6 +17,10 @@ from .diagnostics import exception_details
 
 FINISH_ARGUMENT = "finish_after_send"
 SILENCE_TOOL_NAME = "skip_proactive_chat"
+PROACTIVE_SYSTEM_PROMPT = (
+    "你是一个自主行动的 Agent，本次由主动聊天功能唤醒。\n"
+    "请结合聊天历史和记忆，理解你与用户的关系、偏好及当前上下文。"
+)
 PROACTIVE_USER_PROMPT = (
     "# PROACTIVE CHAT CONTEXT\n"
     "The following object describes this opportunity to start a natural conversation:\n"
@@ -83,9 +87,6 @@ async def run_proactive_agent(plugin: Any, sid: str, meta: dict[str, Any]) -> No
     # and execution. Only delivered messages belong in chat history.
     from astrbot.core.agent.tool import ToolSet
     from astrbot.core.astr_main_agent import MainAgentBuildConfig, _get_session_conv, build_main_agent
-    from astrbot.core.astr_main_agent_resources import (
-        PROACTIVE_AGENT_CRON_WOKE_SYSTEM_PROMPT,
-    )
     from astrbot.core.config.agent_runner import resolve_context_compression_config
     from astrbot.core.cron.events import CronMessageEvent
     from astrbot.core.log import log_context
@@ -123,11 +124,13 @@ async def run_proactive_agent(plugin: Any, sid: str, meta: dict[str, Any]) -> No
                 progress.result = "skipped"
                 progress.outcome = "跳过：这次预约属于前一天"
                 return
-            allowed = (not plugin._proactive_block_reason(sid, manual_test=True)) if manual_test else plugin.proactive_allowed_now(sid)
+            block_reason = plugin._proactive_block_reason(sid, manual_test=manual_test)
+            allowed = not block_reason
             if not allowed or not session_allows_plugin(context, sid, plugin.PLUGIN_ID):
                 progress.result = "skipped"
                 progress.outcome = "跳过：运行条件已变化"
-                plugin.observer.log("debug", "PROACTIVE_SKIPPED", sid=sid, run_id=meta["run_id"])
+                plugin.observer.log("debug", "PROACTIVE_SKIPPED", sid=sid, run_id=meta["run_id"],
+                                    explanation=block_reason or "主框架未允许本会话使用插件或 LLM。")
                 return
             if not await SessionServiceManager.should_process_llm_request(event):
                 progress.result = "skipped"
@@ -163,27 +166,25 @@ async def run_proactive_agent(plugin: Any, sid: str, meta: dict[str, Any]) -> No
             progress.enter("context")
             values = await plugin._values(event, conversation, "主动聊天")
             values.update(model_score="不适用", score="不适用", decision_reason="手动测试主动聊天" if manual_test else "定时主动聊天")
-            description = "\n\n".join(text for text in (
-                render_template(config.proactive_task_prompt, values),
-                render_template(meta["activation_template"], values),
-            ) if text)
+            note = render_template(config.proactive_task_prompt, values)
+            description = render_template(meta["activation_template"], values)
             cron_meta = {
                 "id": meta["run_id"], "name": name, "type": "active_agent", "run_once": True,
-                "description": description, "note": description,
+                "description": description, "note": note,
                 "run_started_at": plugin._now(sid).isoformat(), "run_at": meta.get("scheduled_at"),
                 "session": sid,
             }
             # Reuse the event already registered above, including its single trace.
             from astrbot.core.message.components import Plain
-            event.message_str = description
-            event.message_obj.message = [Plain(description)]
-            event.message_obj.message_str = event.message_obj.raw_message = description
+            event.message_str = note
+            event.message_obj.message = [Plain(note)]
+            event.message_obj.message_str = event.message_obj.raw_message = note
             event.set_extra("cron_job", cron_meta)
-            event.set_extra("cron_payload", {"session": sid, "note": description})
+            event.set_extra("cron_payload", {"session": sid, "note": note})
             event.trace.record("event_received", message_outline=event.get_message_outline())
             request = ProviderRequest(
                 conversation=conversation, contexts=json.loads(conversation.history or "[]"),
-                system_prompt=PROACTIVE_AGENT_CRON_WOKE_SYSTEM_PROMPT,
+                system_prompt=PROACTIVE_SYSTEM_PROMPT,
                 prompt=PROACTIVE_USER_PROMPT.format(cron_job=json.dumps(cron_meta, ensure_ascii=False)),
             )
             request.func_tool = ToolSet()

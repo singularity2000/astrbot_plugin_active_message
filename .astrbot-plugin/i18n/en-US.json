@@ -17,7 +17,7 @@
       },
       "threshold": {
         "description": "Interjection score threshold",
-        "hint": "0–1. The final score must be strictly greater; equality does not trigger. Lower is easier to trigger. 0.7 is a score, not a 70% probability. Zero energy does not necessarily prevent interjections."
+        "hint": "0–1. The final score must be strictly greater; equality does not trigger. Lower is easier to trigger. 0.8 is a score, not a 80% probability. Zero energy does not necessarily prevent interjections."
       },
       "debounce_seconds": {
         "description": "Pause wait (seconds)",
@@ -75,22 +75,30 @@
       },
       "decision": {
         "description": "Judgment model",
-        "hint": "Judges interjection suitability only. The original agent writes replies. LLM uses an existing chat model; Jev uses a dedicated endpoint. Groups may choose different modes; both can be configured.",
+        "hint": "Only decides whether to interject; does not generate replies. Groups may choose different modes. All service connections can be saved together.",
         "mode": {
           "description": "Judgment mode",
-          "hint": "llm uses a configured AstrBot chat model; jev uses a dedicated Jev model. This sets the global default; groups may choose another. Unused modes do not send requests.",
+          "hint": "LLM (AstrBot) uses a configured chat model; Decision model (AstrBot) reuses framework decision providers, with endpoint, credentials and proxy managed in AstrBot. Other modes connect directly to their decision APIs. Groups can choose different modes; only services used by enabled sessions receive requests.",
           "labels": [
-            "llm",
-            "jev"
+            "LLM (AstrBot)",
+            "Decision model (AstrBot)",
+            "jev (v1/systemone)",
+            "OpenAI Decisions (v1/decisions)",
+            "Gemini Decisions (v1beta/decisions)",
+            "Perplexity Decisions (v1/decisions)"
           ]
         },
         "provider_id": {
-          "description": "LLM judgment provider",
+          "description": "LLM (AstrBot) model provider",
           "hint": "Required for llm mode. Select an existing AstrBot chat provider for judgment only; the session's original model generates replies."
+        },
+        "decision_provider_id": {
+          "description": "AstrBot decision provider ID",
+          "hint": "Used only by Decision model (AstrBot). Configure and enable a provider under AstrBot's Model providers → Decision. Leave blank to follow the current framework decision provider, or enter its configured ID; Pages offers a dropdown. Endpoint, credentials and proxy come from AstrBot. Requires v4.29.4 or newer. The original session chat model writes replies."
         },
         "prompt": {
           "description": "Judgment prompt",
-          "hint": "Write judgment rules and background placeholders here for LLM or Jev. Use {persona_prompt} for persona and {ai_last_sent_time} for the last bot message time. The current message, selected history, recent group messages and existing image descriptions are attached automatically; history placeholders are usually unnecessary. Judge whether to join, without writing a chat reply."
+          "hint": "Write judgment rules and background placeholders here for all decision modes. Use {persona_prompt} for persona and {ai_last_sent_time} for the last bot message time. The current message, selected history, recent group messages and existing image descriptions are attached automatically; history placeholders are usually unnecessary. Judge whether to join, without writing a chat reply."
         },
         "timeout_seconds": {
           "description": "Judgment request timeout (seconds)",
@@ -115,6 +123,66 @@
         "retry_delay_seconds": {
           "description": "Initial retry wait (seconds)",
           "hint": "Wait before the first retry; later waits increase. Server retry-after guidance takes priority within the judgment timeout."
+        },
+        "openai_endpoint": {
+          "description": "OpenAI Decisions full endpoint URL",
+          "hint": "Complete HTTPS URL; used as entered without appending a path. Custom path prefixes are supported. HTTP is allowed only on loopback. No URL credentials, query or fragment."
+        },
+        "openai_api_key": {
+          "description": "OpenAI Decisions API key",
+          "hint": "Required when this mode is used. Kept on the server."
+        },
+        "openai_model": {
+          "description": "OpenAI Decisions model name",
+          "hint": "Use a model name or alias supported by your service. Default: gpt-6-luna."
+        },
+        "gemini_endpoint": {
+          "description": "Gemini Decisions full endpoint URL",
+          "hint": "Complete HTTPS URL; used as entered without appending a path. Custom path prefixes are supported. HTTP is allowed only on loopback. No URL credentials, query or fragment."
+        },
+        "gemini_api_key": {
+          "description": "Gemini Decisions API key",
+          "hint": "Required when this mode is used. Kept on the server."
+        },
+        "gemini_model": {
+          "description": "Gemini Decisions model name",
+          "hint": "Use a model name or alias supported by your service. Default: gemini-decision-1."
+        },
+        "gemini_auth": {
+          "description": "Gemini Decisions authentication",
+          "labels": [
+            "x-goog-api-key (Google)",
+            "Authorization: Bearer"
+          ],
+          "hint": "Google uses x-goog-api-key. Select Authorization: Bearer if required by your service. Only the selected authentication header is sent."
+        },
+        "jev_proxy": {
+          "description": "Jev proxy (optional address)",
+          "hint": "Leave blank for a direct connection. Example: http://127.0.0.1:7890. Applies only to this mode for interjection judgments; each mode saves its own address. Does not affect chat replies. The address is reached from AstrBot; in Docker, 127.0.0.1 means the container. Supports HTTP/HTTPS proxy URLs without credentials, paths, query parameters or fragments."
+        },
+        "openai_proxy": {
+          "description": "OpenAI Decisions proxy (optional address)",
+          "hint": "Leave blank for a direct connection. Example: http://127.0.0.1:7890. Applies only to this mode for interjection judgments; each mode saves its own address. Does not affect chat replies. The address is reached from AstrBot; in Docker, 127.0.0.1 means the container. Supports HTTP/HTTPS proxy URLs without credentials, paths, query parameters or fragments."
+        },
+        "gemini_proxy": {
+          "description": "Gemini Decisions proxy (optional address)",
+          "hint": "Leave blank for a direct connection. Example: http://127.0.0.1:7890. Applies only to this mode for interjection judgments; each mode saves its own address. Does not affect chat replies. The address is reached from AstrBot; in Docker, 127.0.0.1 means the container. Supports HTTP/HTTPS proxy URLs without credentials, paths, query parameters or fragments."
+        },
+        "perplexity_endpoint": {
+          "description": "Perplexity Decisions full endpoint URL",
+          "hint": "Complete HTTPS URL compatible with Perplexity Decisions (state/noul format). Used as entered without appending a path; custom relay URLs are supported. HTTP is allowed only on loopback. No URL credentials, query or fragment."
+        },
+        "perplexity_api_key": {
+          "description": "Perplexity Decisions API key",
+          "hint": "Required when this mode is used; supplied by your service. Kept on the server."
+        },
+        "perplexity_model": {
+          "description": "Perplexity Decisions model name",
+          "hint": "Use a model name or alias supported by your service. Default: pplx-decider-v1.3. Other supported decision models such as pplx-decider-flash-v1.3 can also be used."
+        },
+        "perplexity_proxy": {
+          "description": "Perplexity Decisions proxy (optional address)",
+          "hint": "Leave blank for a direct connection. Example: http://127.0.0.1:7890. Applies only to this mode for interjection judgments; each mode saves its own address. Does not affect chat replies. The address is reached from AstrBot; in Docker, 127.0.0.1 means the container. Supports HTTP/HTTPS proxy URLs without credentials, paths, query parameters or fragments."
         }
       },
       "debounce_max_seconds": {
@@ -124,6 +192,10 @@
       "decision_max_age_seconds": {
         "description": "Judgment validity (seconds)",
         "hint": "Starts when judgment references are prepared, including queue and request time. Stale results are discarded. Ordinary messages do not cancel running judgments; normal activation or a conversation-branch change invalidates them."
+      },
+      "scene_prompt": {
+        "description": "Interjection scene prompt",
+        "hint": "After an interjection is approved, tell the chat model that it is joining a group conversation. The judgment prompt decides whether to interject; this prompt explains the speaking context. Sent as written, without placeholder substitution, for this turn only and never saved in chat history. Leave blank globally to omit this context, as in AstrBot native active replies."
       }
     },
     "routine": {
@@ -246,15 +318,19 @@
           },
           "threshold_override": {
             "description": "Interjection score threshold",
-            "hint": "Blank follows global. Override for this group with a finite value 0–1. The final score must exceed it; equality does not trigger. Lower is easier. 0.7 is not a probability, and zero energy does not necessarily block speech."
+            "hint": "Blank follows global. Override for this group with a finite value 0–1. The final score must exceed it; equality does not trigger. Lower is easier. 0.8 is not a probability, and zero energy does not necessarily block speech."
           },
           "decision_mode": {
             "description": "Judgment mode",
-            "hint": "Blank follows global. llm uses an existing chat model; jev uses a dedicated model. Both connections are configured in Global judgment settings.",
+            "hint": "Inherit the global mode or choose one for this group. Configure each service connection under global Judgment model settings.",
             "labels": [
               "Follow global",
-              "LLM",
-              "Jev"
+              "LLM (AstrBot)",
+              "Decision model (AstrBot)",
+              "jev (v1/systemone)",
+              "OpenAI Decisions (v1/decisions)",
+              "Gemini Decisions (v1beta/decisions)",
+              "Perplexity Decisions (v1/decisions)"
             ]
           },
           "interjection_overrides": {
@@ -270,6 +346,10 @@
             "decision_max_age_seconds": {
               "description": "Judgment validity (seconds)",
               "hint": "Blank follows global; overrides apply only to this group. Starts when judgment references are prepared, including queue and request time. Stale results are discarded. Ordinary messages do not cancel running judgments; normal activation or a conversation-branch change invalidates them."
+            },
+            "scene_prompt": {
+              "description": "Interjection scene prompt",
+              "hint": "Leave blank to inherit the global prompt; enter text to use a group-specific prompt. If both are blank, no scene context is added. The judgment prompt decides whether to interject; this prompt tells the chat model it is joining the conversation. Sent as written, without placeholder substitution, for this turn only and never saved in history."
             }
           },
           "interjection_weights": {
@@ -364,7 +444,7 @@
             "description": "Group judgment prompt",
             "prompt": {
               "description": "Judgment prompt",
-              "hint": "Leave blank to inherit globally; otherwise apply only to this group. Write judgment rules and background placeholders here for LLM or Jev. Use {persona_prompt} for persona and {ai_last_sent_time} for the last bot message time. The current message, selected history, recent group messages and existing image descriptions are attached automatically; history placeholders are usually unnecessary. Judge whether to join, without writing a chat reply."
+              "hint": "Leave blank to inherit globally; otherwise apply only to this group. Write judgment rules and background placeholders here for all decision modes. Use {persona_prompt} for persona and {ai_last_sent_time} for the last bot message time. The current message, selected history, recent group messages and existing image descriptions are attached automatically; history placeholders are usually unnecessary. Judge whether to join, without writing a chat reply."
             }
           },
           "agenda_mode": {
@@ -824,7 +904,7 @@
         "s6a4f3a59b1": "Editing this group. Use inherit for schedule limits; most other fields inherit when blank.",
         "s324bc09ab2": "Allows execution when enabled; the master switch and runtime checks still apply.",
         "s12361d30bc": "The final score must be strictly greater than this threshold.",
-        "sb084e2f7af": "Blank follows global. LLM uses a configured chat model; Jev uses a dedicated judgment model.",
+        "sb084e2f7af": "Inherit globally or choose LLM, Jev, OpenAI Decisions or Gemini Decisions.",
         "s01d3a4c455": "Used only to judge interjections. The original session model writes the actual reply.",
         "sd4607e33e6": "Daily opportunities per session (1–1000). Times are sampled; missed or failed opportunities are not replaced.",
         "s9828d2f27f": "Timezone for routine, schedules and daily counters, e.g. Asia/Shanghai.",
@@ -847,8 +927,8 @@
         "s2f752c005e": "Remove",
         "se7f77f145c": "Add prompt variant",
         "s113c10fb7f": "Add item",
-        "s1e08a151dc": "LLM · Chat model judgment",
-        "sa64d6cfd2e": "Jev · Dedicated judgment model",
+        "s1e08a151dc": "LLM (AstrBot)",
+        "sa64d6cfd2e": "jev (v1/systemone)",
         "s405dfd8dbe": "Follow global",
         "s382f4b5559": "Choose…",
         "s89a4c2d564": " (current value)",
@@ -887,7 +967,7 @@
         "s4e7e00255a": "Plugin master switch",
         "s93fc891811": "Disabling stops interjections, proactive chat and schedules.",
         "sdf328733ac": "First time here?",
-        "sec366f483b": "A one-minute guide to scopes, switches and decision replay. It does not change settings or send messages.",
+        "sec366f483b": "Learn the scope, feature setup, saving, and troubleshooting step by step, or jump directly to a chapter.",
         "s5ead3f184a": "Start tutorial",
         "sd9d43ed42d": "Session status · Saved settings",
         "seb8700c51a": "Runtime status, not unsaved drafts. Each SID has independent counters. Enabled permits execution but does not guarantee immediate speech.",
@@ -926,8 +1006,8 @@
         "s1b3094d89a": "This group has no SIDs and will not affect any sessions. It can still be saved.",
         "sdc92016407": "Add session group",
         "s8fdaad3e8d": "Ordinary group messages only. Normal mentions, wake words and commands stay with AstrBot. Disabling keeps the settings.",
-        "s40d96917a9": "Judgment model",
-        "see9147262f": "Choose the judgment model before tuning scoring. It only decides whether to join; the session's original model, persona and tools generate the reply.",
+        "s40d96917a9": "Judgment rules",
+        "see9147262f": "Set the judgment rules and instructions here. Configure connections in the global Model connection section. Replies use the original session model, persona and tools.",
         "s3eec3e8a28": "Scoring and waiting",
         "s7f8305a520": "Weights control each factor. The final score must exceed the threshold, with no active cooldown or pause, before an interjection is attempted.",
         "s794c08e40b": "Configure service, endpoint, key, timeout and retries in Global settings. Groups may choose a judgment mode and override prompts.",
@@ -1026,7 +1106,7 @@
         "sc139715f77": "Connected · Configuration and runtime status shown separately",
         "s45cf57e999": "Configuration loaded, but runtime status is unavailable: ",
         "s4cdfc111e2": "Save configuration changes. Schedule actions save separately. Deleting groups also deletes their exclusive schedules and exclusions. Saving cancels pending judgments and clears replay records, while keeping completed opportunities and used quota. Changes to routine, timezone, daily quota or shared cooldown reschedule opportunities that have not started.",
-        "s5d2dde0a21": " The Jev endpoint changed. Credentials and judgment references will be sent there; confirm that it is trusted.",
+        "s5d2dde0a21": "\nThe decision endpoint has changed. After saving, credentials and selected context will be sent to the new address.",
         "s6ca27c6855": "Save and apply?",
         "s68011d1e60": "Configuration saved and applied. Completed opportunities and used quota are retained. See the routine timeline for the plan.",
         "s132ce04f35": "Saved successfully, but runtime refresh failed: ",
@@ -1035,7 +1115,7 @@
         "s62b5416c41": "Start with one test session",
         "s87c15e43af": "Chat with the bot once. An administrator can send /active_status to copy the full SID into a test group. Any group limits interjections and proactive chat to listed sessions; no groups shares global settings. The plugin does not scan every group the bot has joined. Enable the plugin and proactive chat, then send a message in each target session so it can be recorded and scheduled separately.",
         "sad0aa8e5c7": "Configure the judgment model",
-        "s1bced343f4": "For interjections, disable AstrBot's built-in active reply. Select a configured LLM or enter a compatible Jev endpoint and key in Global settings. This model only scores; the original chat model writes replies. Proactive chat alone needs no judgment model.",
+        "s1bced343f4": "For interjections, disable AstrBot's built-in active reply. In Global settings, choose a framework chat or decision model, or configure Jev, OpenAI Decisions, Gemini Decisions or Perplexity Decisions. The judgment model scores; the original session model writes replies. Proactive chat alone needs no judgment model.",
         "sa0d738333b": "Automatic fallback for chat references",
         "s510811323f": "Enable persistent group history in AstrBot. If disabled, unreadable or empty, a read-only copy of pending context is tried, then the plugin's temporary messages. Framework records are never consumed or cleared. Message limits follow AstrBot; newer messages are preferred when trimming. See replay for details.",
         "s85d965b80c": "Check scope, then save and enable",
@@ -1061,6 +1141,28 @@
         "s08f059cebf": "Order",
         "s7cfa5bc81f": " (added)",
         "s461a806eb4": " (deleted)",
+        "placeholder_sort": "Sort",
+        "placeholder_sort_recommended": "Recommended",
+        "placeholder_sort_category": "By purpose",
+        "placeholder_sort_name": "Name A–Z",
+        "placeholder_sort_manual": "Manual",
+        "placeholder_reset": "Reset order",
+        "placeholder_reset_help": "Clear your manual order and restore the recommended order.",
+        "placeholder_sort_help": "Order saves automatically and is shared by both lists. Switching modes keeps your manual order.",
+        "placeholder_manual_help": "Drag ⠿ or use Earlier / Later to reorder. Changes save automatically.",
+        "placeholder_search_locked": "Clear the search to enable manual reordering.",
+        "placeholder_drag": "Drag {token} to reorder, or use Earlier / Later",
+        "placeholder_earlier": "Earlier",
+        "placeholder_later": "Later",
+        "placeholder_move_earlier": "Move {token} earlier",
+        "placeholder_move_later": "Move {token} later",
+        "placeholder_example": "Example: ",
+        "placeholder_category_time": "Time & routine",
+        "placeholder_category_session": "Session & persona",
+        "placeholder_category_messages": "Message content",
+        "placeholder_category_activity": "Chat activity",
+        "placeholder_category_proactive": "Proactive chat",
+        "placeholder_category_schedule": "Schedules",
         "s329137b800": "Placeholder insertion helper",
         "s5d5815647c": "Close",
         "sbc554ef139": "Search placeholders or purpose",
@@ -1125,7 +1227,23 @@
         "proactive_test_view": "View this decision replay",
         "proactive_test_refresh_failed": "The task started, but the status refresh failed: {error}",
         "schedule_choose_session": "Choose a session first.",
-        "schedule_reallocation_saved": "Resampled {count} opportunities."
+        "schedule_reallocation_saved": "Resampled {count} opportunities.",
+        "decision_connection_title": "Model connection",
+        "decision_connection_hint": "Only the selected mode is shown. Switching modes keeps your entries. Session groups share these connections.",
+        "decision_proxy_placeholder": "e.g. http://127.0.0.1:7890 ; Blank = direct",
+        "http_error_response_title": "Error response from the service",
+        "http_error_attempt": "Request attempt {attempt}",
+        "http_error_request_id": "Service request ID: ",
+        "http_error_body_trimmed": "Error body exceeded {bytes} bytes; only the beginning was retained.",
+        "http_error_replay_trimmed": "Error body was shortened to the replay step character limit; only the beginning was retained.",
+        "http_error_body_interrupted": "Error body read interrupted ({error}); only received content is shown below.",
+        "http_error_copy_body": "Copy error body",
+        "http_error_empty_body": "No error body was received.",
+        "http_error_blank_body": "The received error body contains only whitespace.",
+        "http_error_step_details": "Complete step data",
+        "http_error_id_trimmed": " (ID too long; truncated)",
+        "http_error_body_decoding": "The body contains undecodable bytes; replacement characters are shown.",
+        "astrbot_decision_default": "Follow AstrBot's current decision model"
       },
       "runtime": {
         "s274d480aa7": "Recent group messages may overlap native history or group context. They are reference data.",
@@ -1439,72 +1557,72 @@
         "s55039eeb1e": "Judgment model text response",
         "s3d5c135be6": "Jev HTTP request text snapshot (no authorization headers)",
         "sc5de1cbde2": "Jev JSON response",
-        "s14ed703025": "Schedule load/recovery failed. Original file protected; plugin paused. Check agenda.json and configuration, then reload.",
-        "s7a96126776": "Schedule/configuration save incomplete. Recovery data retained and plugin paused. Reload to recover; do not write an old draft.",
-        "s1814c09b6b": "Invalid schedule timezone. Preview uses system timezone; correct the setting.",
-        "s008d61fae9": "Temporary message-content API unavailable. Schedule injection skipped to protect history. Upgrade AstrBot.",
-        "s01224edd98": "Empty groups have no targets. Any group still enables whitelist mode.",
-        "s6ab10baddd": "Read-only pending group image descriptions unavailable. Original history/media labels retained; images are not analyzed again.",
-        "s1e2bab6288": "Judgment input prepared within budget. Token counts are estimates, not billing usage.",
-        "s04e036c82f": "Temporary failure; retrying within this run's timeout and retry settings.",
-        "sf695904e42": "History was trimmed, but fixed prompts/current input still exceed the budget. Shorten prompts or adjust the judgment budget.",
-        "s4ff6a7c622": "Display preferences could not be saved. Runtime configuration is unaffected.",
-        "sba34e0f65b": "Settings saved and applied. Opportunities follow the active routine and quota.",
-        "se2577d82e2": "Some configuration shapes were incompatible and reset to current defaults. Check settings.",
-        "scfd0a574d9": "Diagnostic snapshot could not be saved. Execution is unaffected; a summary will not be presented as full content.",
-        "s03c0122359": "Console read failed. Check the page API and provider status.",
-        "s0bc79c1beb": "Configuration save failed. Active settings were not switched. Refresh and check logs.",
-        "s52bd8d320c": "An invalid saved plan time or missing timezone was repaired for this session only.",
-        "s90798962b3": "AstrBot's built-in active reply is enabled for this session. Plugin interjections skipped; disable the built-in feature first.",
+        "s14ed703025": "Schedule load or recovery failed. Original data protected; plugin paused. Check agenda.json and configuration, then reload.",
+        "s7a96126776": "Schedule save incomplete. Reload to confirm the result; do not overwrite it with an old draft.",
+        "s1814c09b6b": "Invalid schedule timezone. Using the system timezone temporarily; correct the setting.",
+        "s008d61fae9": "Temporary content API unavailable. Schedule injection skipped; upgrade AstrBot.",
+        "s01224edd98": "This group has no SIDs and applies to no sessions. Whitelist mode remains active.",
+        "s6ab10baddd": "Existing group image descriptions unavailable. Original history and media labels retained; images will not be analyzed again.",
+        "s1e2bab6288": "Judgment input prepared. Token counts are estimates.",
+        "s04e036c82f": "Judgment request unsuccessful; waiting to retry.",
+        "sf695904e42": "Judgment input still exceeds the budget after trimming old records. No interjection; shorten prompts or adjust the budget.",
+        "s4ff6a7c622": "Display preference read or write failed. Chat configuration is unaffected.",
+        "sba34e0f65b": "Settings saved and applied. Proactive opportunities will follow the new settings.",
+        "se2577d82e2": "Some configuration fields were incompatible and reset to defaults. Check the affected settings.",
+        "scfd0a574d9": "This replay snapshot could not be saved. Chat execution continues.",
+        "s03c0122359": "Console data read failed.",
+        "s0bc79c1beb": "Configuration save incomplete. Reload to confirm settings and schedules; do not overwrite them with an old draft.",
+        "s52bd8d320c": "This session's schedule time was invalid or lacked a timezone; opportunities rescheduled.",
+        "s90798962b3": "AstrBot's built-in active reply remains enabled. Plugin interjections yield in affected sessions; disable built-in active reply.",
         "sc89f3f0d38": "Invalid settings paused the affected feature. Scope/shared errors may pause the whole plugin. See the field and explanation in details.",
-        "s8d85780813": "Persistent group history is disabled; pending framework context and temporary messages were tried automatically.",
-        "sa48a78eb29": "Persistent group history read failed; fallback records were tried. Replay includes the failing stage.",
-        "s6ff0fe58e1": "The current branch history is not a valid message list. This run was skipped; check AstrBot conversation data.",
-        "s038b7f00cf": "Using temporary plugin messages. Count follows AstrBot; records accumulate again after reload/restart and are not full group history. See this replay for source and counts.",
+        "s8d85780813": "Persistent group message history is disabled; fallback sources were tried.",
+        "sa48a78eb29": "Persistent group history read failed; fallback sources were tried. Exception locations are retained in details.",
+        "s6ff0fe58e1": "Invalid conversation history. This run was skipped; check AstrBot conversation data.",
+        "s038b7f00cf": "Using temporary plugin group messages with AstrBot's count limit. Records accumulate again after reload or restart and may be incomplete.",
         "scf39605898": "References prepared. selected is the chosen count; available is the count read for this run, not the database total. source identifies the origin. Message bodies are not logged.",
-        "sec9bc0b241": "Judgment model missing or unavailable. Check the selected AstrBot provider.",
+        "sec9bc0b241": "Judgment model missing or unavailable. No interjection; check the selected provider.",
         "s28b77a953c": "Judgment request timed out. No interjection this round.",
-        "sbc5847e277": "Judgment returned an invalid format or score. No interjection this round.",
-        "s273733b685": "Judgment model call failed. No interjection this round; check the provider service.",
-        "s79c3afa711": "Invalid Jev connection settings. Check the compatible endpoint and API key.",
-        "s8ab1cf605f": "Jev did not accept the request. No interjection this round; check quota, credentials and service status.",
-        "s9beb953053": "Interjection scoring completed. Passing the threshold still requires session checks. See the score and final result in details.",
-        "s2cae19bbff": "New messages or cooldown made the judgment stale; it was discarded.",
-        "saf861fc204": "The bot spoke recently. Shared cooldown prevents an interjection for now.",
-        "sd3bd998cbf": "The session agent is busy. No duplicate activation.",
-        "s1c823f919a": "No native conversation branch yet. Chat normally with the bot or use /new first.",
-        "s8ef1ab24a9": "Interjection judgment passed and was handed to the native agent.",
-        "s147d9acbdd": "The native agent started proactive chat.",
-        "s76faef1074": "The chat agent finished this round. See the sending result to confirm delivery.",
+        "sbc5847e277": "Invalid judgment response format or score. No interjection this round.",
+        "s273733b685": "Judgment model call failed. No interjection this round.",
+        "s79c3afa711": "Invalid Jev endpoint settings. No interjection; check the address and API key.",
+        "s8ab1cf605f": "Jev request failed. No interjection; HTTP status and service error code are retained in details.",
+        "s9beb953053": "Interjection scoring completed. Passing the threshold still requires final checks before speaking.",
+        "s2cae19bbff": "Interjection judgment discarded. No interjection this round.",
+        "saf861fc204": "Sending cooldown is active. No interjection this round.",
+        "sd3bd998cbf": "This session's chat assistant is busy. No interjection this round.",
+        "s1c823f919a": "No conversation branch yet. No interjection; chat normally once or use /new.",
+        "s8ef1ab24a9": "Interjection checks passed; handed to the AstrBot chat assistant.",
+        "s147d9acbdd": "Proactive chat assistant started.",
+        "s76faef1074": "Chat assistant finished. Delivery is determined by sending confirmation records.",
         "s2f8277263b": "One send confirmed. This proactive round consumes one quota unit; segmented sends do not count again.",
-        "s7ff0bec779": "Activation instructions injected. External text is passed as reference data at user priority.",
-        "sea71e260af": "Today's random opportunities prepared. Routine, cooldown and session checks still apply at execution.",
-        "s35496db0e2": "This opportunity failed routine, quota, cooldown, session or platform checks and was skipped.",
-        "s8cd861a8a5": "A pre-send check suppressed sending. This is a runtime restriction, not a model-call failure.",
+        "s7ff0bec779": "Activation prompt injected. External text is passed as user-level reference data.",
+        "sea71e260af": "Random chat opportunities scheduled for the day. Routine, cooldown and session checks still apply at execution.",
+        "s35496db0e2": "This proactive opportunity was skipped.",
+        "s8cd861a8a5": "Pre-send runtime conditions blocked this send.",
         "s77d6de7180": "Sending is not confirmed yet. Final run results determine quota consumption.",
-        "sfa7175abc5": "Completed without sending and consumed one proactive attempt. Sending cooldown and unanswered count are unchanged.",
-        "s6bd6c8d43e": "Proactive execution failed or timed out. This opportunity ended; already sent content is retained.",
-        "s6b714260b7": "Proactive whole-run limit reached. Check the current stage, timings and latest model/tool results.",
+        "sfa7175abc5": "Run completed normally without sending. One proactive attempt used; cooldown and unanswered count are unchanged.",
+        "s6bd6c8d43e": "Proactive execution failed and this opportunity ended. Already sent messages are retained.",
+        "s6b714260b7": "Proactive chat reached its whole-run time limit.",
         "s5d8cc1964b": "Proactive execution stage updated.",
-        "s074bdd81d3": "A processing step failed. See the final run summary for the overall result.",
-        "sb289c86d28": "Calling the native chat model. Timing includes provider-internal retries.",
-        "s99d31e5844": "Native model call returned.",
-        "s67f484821c": "This model attempt failed. AstrBot may still retry or use a fallback; the overall result is pending.",
-        "s870ee14c52": "Native tool failed. AstrBot may return the error to the model and continue.",
-        "sffe1f716fb": "AstrBot declared this agent run failed. Inspect model attempts and tool records.",
-        "sb42ac05dbd": "Proactive run ended. Details distinguish sending from subsequent execution results.",
-        "s92b1f0dbdd": "A tool ignored cancellation and cleanup timed out. Proactive features paused. Resolve the tool or restart AstrBot to avoid duplicates.",
-        "sbd07f86c1d": "Proactive chat requires the native local runner. Session skipped.",
-        "s7bada4ac4e": "Target platform disconnected or does not support proactive sending. Skipped.",
-        "sb62b0df1ab": "LLM is disabled in this session. Proactive chat skipped.",
-        "s59d48aa6b5": "A numeric SID cannot identify the platform. Enter a full SID.",
-        "s14c4b71b51": "The 500-session capacity was reached. Narrow the whitelist.",
-        "s113ce304cb": "Runtime restore failed. Plugin paused to protect existing data.",
-        "sa8396f7951": "Runtime state save failed. Counters and plans may not recover after restart.",
-        "se81d4a570b": "Scheduler failed; retries in 60 seconds. Normal operation follows deadlines with lightweight clock checks.",
-        "sc72a9a5ece": "Plugin initialized. Check each feature's configuration status.",
-        "s5037362158": "Plugin stopped. Alarm and tasks cancelled.",
-        "s1d7daf26ca": "Interjection execution failed. Check the exception type and code location.",
+        "s074bdd81d3": "A chat processing step failed. See the final run result.",
+        "sb289c86d28": "Chat model call started. Timing includes provider-internal retries.",
+        "s99d31e5844": "Chat model call returned.",
+        "s67f484821c": "This chat model call failed. AstrBot may retry or switch to a fallback model.",
+        "s870ee14c52": "Tool execution failed. AstrBot may continue; see the final run result.",
+        "sffe1f716fb": "Proactive chat did not complete normally.",
+        "sb42ac05dbd": "Proactive chat ended.",
+        "s92b1f0dbdd": "Tools remain active after cancellation. Plugin paused; resolve the tools or restart AstrBot if needed.",
+        "sbd07f86c1d": "Proactive chat skipped: this session does not use AstrBot's built-in local runner.",
+        "s7bada4ac4e": "Proactive chat skipped: target platform disconnected or proactive sending unsupported.",
+        "sb62b0df1ab": "Chat model disabled for this session. Proactive chat skipped.",
+        "s59d48aa6b5": "A numeric SID cannot distinguish platforms. Enter a full SID.",
+        "s14c4b71b51": "Session capacity reached (500). Narrow the enabled scope.",
+        "s113ce304cb": "Runtime state restore failed. Plugin paused to protect original data.",
+        "sa8396f7951": "Runtime state save failed. Counters and opportunities may not recover after restart.",
+        "se81d4a570b": "Scheduler failed; retrying in 60 seconds.",
+        "sc72a9a5ece": "Plugin initialized.",
+        "s5037362158": "Plugin stopped. Scheduled and running tasks cancelled.",
+        "s1d7daf26ca": "Interjection execution failed.",
         "s95a334ae19": "Check the judgment service. If timeouts recur, adjust its request timeout.",
         "s913e3118b5": "Check that the model returns JSON with a valid score.",
         "s7bc542f1ff": "Select an available judgment provider.",
@@ -1529,20 +1647,20 @@
         "s891437b67f": "Text recorded (encoded media and known credentials hidden)",
         "se0ea24c6e4": "Proactive Bot",
         "s83389111c7": "Waiting for a proactive execution slot",
-        "s09dca40243": "Waiting for the native session lock",
+        "s09dca40243": "Waiting for the session to become available",
         "s8d16603d3c": "Checking session conditions",
-        "se9cfb88987": "Reading the native conversation branch",
+        "se9cfb88987": "Reading the original conversation",
         "s4cb157cc9e": "Preparing persona and chat references",
-        "s2d7ab94743": "Building the native agent",
-        "sf9fc6c02d8": "Running native request hooks",
-        "s3450d4f933": "Initializing the native agent",
-        "s7b64e36e36": "Native agent scheduling / retries",
-        "s099667e929": "Native context processing / compression",
-        "sc48f6a29e1": "Running native agent / tool hooks",
+        "s2d7ab94743": "Creating the chat assistant",
+        "sf9fc6c02d8": "Running chat request processing steps",
+        "s3450d4f933": "Initializing the chat assistant",
+        "s7b64e36e36": "Chat assistant processing, including retries",
+        "s099667e929": "Organizing or compressing context",
+        "sc48f6a29e1": "Running chat and tool processing steps",
         "s0a9dc3aa66": "Waiting for the chat model",
-        "s14ffc73889": "Running a native tool",
-        "s7281677c65": "Running native send tool (media preparation and platform delivery)",
-        "s2530c32cca": "Saving native conversation history",
+        "s14ffc73889": "Executing a tool",
+        "s7281677c65": "Preparing media and sending messages",
+        "s2530c32cca": "Saving conversation history",
         "s57a7a17755": "Finished",
         "s3dcbe2e61d": "Send target or context no longer matches the original session",
         "s6b70b52137": "Plugin disabled or unavailable",
@@ -1763,9 +1881,167 @@
         "manual_test_start": "Proactive chat triggered manually from Pages",
         "manual_test_explanation": "This test bypasses scheduling, sleep, agenda pauses, cooldown and daily quota; it does not use the normal quota or resample slots.",
         "manual_test_changed": "Settings have changed. Reload before testing.",
-        "manual_test_unknown": "The start result is unconfirmed. Refresh status and decision replay before trying again.",
+        "manual_test_unknown": "Manual test start unconfirmed. Refresh status and replay before trying again.",
         "manual_test_runner": "Unsupported Agent type. Use the framework’s built-in local assistant.",
-        "manual_test_llm_disabled": "LLM is disabled for this session."
+        "manual_test_llm_disabled": "LLM is disabled for this session.",
+        "sd3b2c4c920": "Select a valid judgment mode.",
+        "s25dea47426": "Enter a full HTTPS endpoint; HTTP is allowed only on loopback.",
+        "sabe70aeddc": "Enter a model name.",
+        "s5f0398923d": "Select a valid authentication method.",
+        "s48f0fcbf0a": "Decision HTTP request snapshot (without authentication headers)",
+        "sfe766fbac2": "Decision JSON response",
+        "s22a68699b1": "Score must be a number.",
+        "s8a1fc4e146": "Score must be finite and within 0..1.",
+        "s565eff8ce3": "Invalid code block.",
+        "s6ba81a112e": "Response must be JSON.",
+        "sc37ba9c374": "Use a complete HTTPS endpoint (HTTP only on loopback); no URL credentials, query, or fragment.",
+        "s5c0706e427": "Fixed instructions exceed input budget.",
+        "s51010a595a": "Choose llm, jev, openai or gemini.",
+        "sa283c63f38": "Judgment request timed out.",
+        "s4aa2aea556": "Select a judgment provider.",
+        "s44b6c7e496": "Judgment provider is unavailable.",
+        "s8f24c07a54": "Provider request failed.",
+        "s10e88bc169": "Provider did not return an assistant response.",
+        "sc6d7c0cefd": "Response is not text.",
+        "s379ea3dad6": "Provide a valid API key.",
+        "sebb3ddf2f1": "Provide a model name.",
+        "s8521a7e1fb": "Invalid Gemini authentication mode.",
+        "s2b0d71ee86": "Request rejected.",
+        "sab1f03b549": "Response exceeds 1 MiB.",
+        "s015c77e097": "Model declined the judgment.",
+        "sf038a643aa": "Invalid decision response.",
+        "s34792634d5": "Decision transport failed.",
+        "s1ed43ee2d9": "The original conversation no longer exists.",
+        "s8d509434f7": "The conversation branch changed.",
+        "sb27d15583a": "The judgment exceeded its validity period.",
+        "s7a2522e543": "The session state changed.",
+        "se8d47ab744": "The plugin stopped, paused or is updating.",
+        "sb64f745d23": "Processing of this message stopped.",
+        "s734a8ae9db": "The session chat assistant is already running.",
+        "s528eff631c": "Sending cooldown started.",
+        "sa483d3013d": "Chat assistant construction did not complete.",
+        "scfcbe737e7": "The chat assistant returned a final error state.",
+        "s3ca005b7b4": "The chat assistant did not complete normally.",
+        "s36b757ba16": "Conversation history for the sent message could not be saved.",
+        "s646627ab3f": "Configuration, schedules or provider list could not be read.",
+        "s5a12794865": "Schedule read failed. Existing data was not overwritten.",
+        "sf12e987766": "Run failed: {reason}",
+        "sac35a49725": "Message sent; subsequent execution failed: {reason}",
+        "sfa9ac7a1f1": "Use an HTTP/HTTPS proxy URL without credentials, paths, query parameters or fragments.",
+        "sb35b6c5b79": "Leave the proxy blank or enter an HTTP/HTTPS URL such as http://127.0.0.1:7890, without credentials, paths, query parameters or fragments.",
+        "sf4660ce4ea": "Judgment endpoint error response, attempt {attempt}",
+        "s5981b99293": "Response body is empty",
+        "s555d62cf36": "Response body contains only whitespace",
+        "sbb28b98fed": "No error body was received",
+        "s61b1829878": "Service returned a JSON error response; see the body in decision replay",
+        "s435edde243": "This AstrBot version has no decision service. Update to v4.29.4 or newer.",
+        "s7e1793d65e": "Configure and enable a model under AstrBot's Model providers → Decision, or check the selected provider ID.",
+        "s406e72da56": "AstrBot decision call snapshot (not the final network payload)",
+        "s9d83707037": "AstrBot decision model response",
+        "s024dac06c2": "Choose a supported judgment mode."
+      },
+      "tour": {
+        "progress": "Step {current} of {total}",
+        "progress_label": "Tutorial progress",
+        "jump": "Choose a tutorial chapter",
+        "next": "Next",
+        "back": "Back",
+        "exit": "Exit for now",
+        "finish": "Finish tutorial",
+        "welcome": {
+          "title": "Meet the plugin",
+          "body": "This plugin helps your bot decide when to speak in two ways. Smart interjection decides whether to join an ongoing group conversation. Proactive chat schedules chances to start a conversation without being called. You can enable either feature on its own.\n\nSchedules also give the bot context about birthdays, rest breaks, or upcoming plans. When it speaks, it uses the original chat's persona, conversation history, and available tools.",
+          "tip_title": "Start with one test chat",
+          "tip": "This tour shows you where to configure things. Start with one test group and one feature, then expand once it works. The chapter menu above lets you jump straight to any topic."
+        },
+        "scope": {
+          "title": "Choose which chats the bot can join",
+          "body": "A session is a group chat or a private chat. Its SID is its full address. As an administrator, send /sid or /active_status in the target chat, copy the full SID, and add it to a session group. One group can contain several chats.\n\nWith no groups, the plugin uses global settings for available sessions it has already recorded. Once you add a group, interjection and proactive chat apply only to chats listed in groups. On a feature page, choose that group at the top to customize it. Blank fields or “Follow global” use the global value.",
+          "tip_title": "An empty group also changes the scope",
+          "tip": "Adding a group without a SID still turns on whitelist mode. To include a new chat in proactive chat, enable the plugin and proactive chat, then send a message there. The plugin does not scan every group the bot has joined."
+        },
+        "interjection": {
+          "title": "Smart interjection: join at the right moment",
+          "body": "After a short pause in ordinary group messages, the plugin considers the topic, recent activity, and how much the bot has spoken before deciding whether to join. Normal mentions, wake-up replies, and commands keep working as usual.\n\nFirst, turn off AstrBot's built-in proactive reply. Then open AstrBot's configuration → extensions → group chat context awareness and enable both persistent group message recording and group message context injection so the bot can follow the conversation.",
+          "tip_title": "Enable only what you need",
+          "tip": "If you only want proactive chat or schedules, skip interjection setup. You do not need a decision model for those features. The feature switches and the main plugin switch have separate roles; we will check them at the end."
+        },
+        "model": {
+          "title": "Choose a model to make the decision",
+          "body": "There are six modes. LLM (AstrBot) uses an existing framework chat model. For Decision model (AstrBot), configure a model under AstrBot's Model providers → Decision; the plugin follows the current selection or a provider you choose. You can also connect directly to Jev, OpenAI Decisions, Gemini Decisions or Perplexity Decisions with that service's credentials and model. Configure the mode you use.\n\nThe decision model only scores whether this is a good time to interject. The original chat model writes the reply. The decision prompt sets the judging criteria; the interjection scene prompt below it tells the chat assistant that it is joining a group conversation.",
+          "tip_title": "Try the default wording first",
+          "tip": "Check that the model works before changing prompts. The interjection scene prompt is supplied temporarily as written, without placeholder substitution. For dynamic information, use the decision or proactive chat prompts that support placeholders."
+        },
+        "score": {
+          "title": "A higher threshold means fewer interjections",
+          "body": "The final score combines three factors: the model's judgment, recent group activity, and how much the bot has spoken. Each is scored from 0 to 1, then combined using your weights. The final score must be strictly higher than the threshold to pass.\n\nWith a threshold of 0.7, a score of 0.8 passes and 0.7 does not. Raise the threshold if the bot joins too often. Use this calculator to change sample scores and weights and see each factor's contribution. Calculator changes do not change the actual scoring configuration.",
+          "tip_title": "Experiment before changing the settings",
+          "tip": "0.7 is a score threshold, not a 70% random chance. Weights do not have to add up to 1. Zero ignores a factor; a negative weight reverses it. The calculator runs locally without model requests or messages. Passing the score still requires routine, cooldown, and other checks."
+        },
+        "proactive": {
+          "title": "Proactive chat: give the bot chances to speak",
+          "body": "The plugin randomly schedules conversation opportunities during each day's active hours. At each opportunity, the bot considers the original chat's persona, history, and schedules and decides what to say. It can also choose to stay quiet.\n\nThe daily attempt allowance counts runs: sending a message or finishing normally without speaking both use one attempt. Several messages in one run count once. Missed, skipped, or failed opportunities are not made up later. Start with a small allowance, then choose active hours under Routine & schedules.",
+          "tip_title": "A manual test really runs the assistant",
+          "tip": "Trigger proactive chat now uses saved settings. After confirmation it may send a real message and incur model costs, or choose silence. It bypasses routine, cooldown, and allowance waiting without using the normal allowance. The target chat still needs permission to run, an idle session, and AstrBot's built-in chat assistant."
+        },
+        "prompts": {
+          "title": "Make proactive chat fit your bot",
+          "body": "Use the proactive chat prompt to describe style, topics, and restraint. For example: “Chat casually like an old friend; stay quiet if there is no good topic.” You can add several prompts and one is chosen randomly each run. The task description explains what this run should do.\n\nClick a supported prompt field to open the placeholder helper at the bottom. Placeholders such as {time_period} and {session_name} become the current time of day and chat name. Search, read examples, and insert what you need. The reference here is always available too.",
+          "tip_title": "Describe the conversation you want",
+          "tip": "You do not need to assemble chat history yourself; the assistant reads the original conversation. The helper only shows placeholders supported by the current field. Use the question mark to check an explanation before inserting one."
+        },
+        "routine": {
+          "title": "Routine: when to rest and when to chat",
+          "body": "There are three routine states. Sleep pauses interjection and proactive chat. Normal allows interjection but schedules no proactive chats. Active allows both. When sleep and active periods overlap, sleep takes priority.\n\nUse your timezone, such as Asia/Shanghai. Enter periods as “23:00-07:00”; periods can cross midnight. Separate several periods with English commas. To let the bot start evening conversations, put suitable evening times in the active hours.",
+          "tip_title": "Proactive chat needs active hours",
+          "tip": "Enabling proactive chat without available active hours leaves no time to schedule opportunities. Start with a suitable short period and a low allowance, save, then check the actual appointments below."
+        },
+        "timeline": {
+          "title": "See today's actual conversation opportunities",
+          "body": "Choose a session to see today's routine and actual proactive chat appointments. Click an appointment's vertical marker to see its time and result. If there are no appointments, the page also helps distinguish an unscheduled day from having no available session.\n\nRedraw proactive chat appointments only rearranges future opportunities that have not started today. Attempted records and used allowance stay in place. Appointments must be separated by the shared cooldown, so short active periods may not fit the full allowance.",
+          "tip_title": "Save before checking the running plan",
+          "tip": "Actual appointments use saved settings. After changing routine, timezone, allowance, or the shared cooldown, click Save & apply. Redrawing appointments changes the plan without sending a message immediately."
+        },
+        "agenda": {
+          "title": "Schedules: share plans and quiet periods",
+          "body": "Enable schedules, then add an event. For example, add “Lunch break” every day from 12:00 to 13:00 and pause interjection and proactive chat during it. For a birthday, choose all day and yearly repeat. The monthly calendar below lets you browse each day's plans.\n\nGlobal schedules are shared with sessions that inherit them. Group schedules apply to that group. SID-specific schedules apply to the listed chats. Adding, editing, and deleting events saves separately; configuration fields still require Save & apply at the top right.",
+          "tip_title": "Use future tasks for exact-time reminders",
+          "tip": "Schedules tell the bot what is planned; they do not guarantee a message at that time. Use AstrBot's native future tasks for a punctual reminder. Editing or deleting a repeating event changes the whole rule. Disable it temporarily if you just need a break."
+        },
+        "agenda_context": {
+          "title": "Check which schedules the bot will see",
+          "body": "Under Schedules the bot will see, choose a chat or enter its full SID to inspect current and upcoming events using saved settings. Schedule preview days controls how far ahead events are supplied automatically: blank includes only ongoing events, 0 disables automatic injection, and a positive number includes that many days starting today.\n\nYou can also ask the bot, “What is planned this week?” or “Every evening from eight to nine is my reading time; please do not interrupt.” A model that supports tool calls can query and manage schedules. New events belong to the current chat by default.",
+          "tip_title": "Enable shared schedule editing explicitly",
+          "tip": "By default, the bot can only edit events exclusive to its current chat. To let it manage shared global schedules, enable Allow Agent to manage global schedules in global settings and make sure AstrBot permits the schedule tools. A preview value of 0 still allows queries, management, and pause rules."
+        },
+        "context": {
+          "title": "Reference material: start with the defaults",
+          "body": "Here you can change how many group messages and history entries the decision model sees and set input length limits. More context can help it understand the topic, but may add time and cost. Start with the defaults and adjust only if it lacks context or requests are too slow.\n\nThe assistant writing the reply still reads the original chat. These limits apply to decision reference material. Diagnostics below controls how long replay records and how much detail are retained. Runtime settings control concurrency and timeouts.",
+          "tip_title": "Enable group recording in AstrBot first",
+          "tip": "If the bot loses track of the group topic, first check that persistent group message recording and group message context injection are both enabled in AstrBot, then consider increasing the reference counts."
+        },
+        "traces": {
+          "title": "If the bot stays quiet, check here",
+          "body": "Overview shows session status and recent results. Decision replay lets you inspect an entire run: judgment, scoring, routine or cooldown checks, tools, and sending results. Choose a run, then click a step. Model responses have labels and a direct jump button.\n\nA low score, a rest period, or choosing silence can be a normal outcome. For an error, read that step's explanation and settings link before changing the relevant option. You can copy a step's text records when investigating.",
+          "tip_title": "Replay records are temporary",
+          "tip": "Replay is kept in memory and cleared when the plugin reloads. A sent message keeps its Sent result even if a later step fails. Check the decision model separately from the model that writes the reply."
+        },
+        "save": {
+          "title": "Check the scope, enable the switches, and save",
+          "body": "The main plugin switch is off on a fresh installation. Check your session groups and SIDs, enable the features you want, then turn on Enable active conversation plugin and click Save & apply at the top right. The main switch controls interjection, proactive chat, and schedules; group settings cannot bypass it.\n\nConfiguration edits stay in a draft until saved. Reload reads the saved settings and asks first if there are unsaved changes. When the tour ends, you return to your original page and editing scope.",
+          "tip_title": "Try this first-time checklist",
+          "tip": "One test chat → one feature → model or routine setup → enable the main switch and save → check Overview and Decision replay. Tutorial highlights show where things are; you choose which switches to enable."
+        },
+        "feedback": {
+          "title": "You're ready to make it your own",
+          "body": "You do not need to tune every setting at once. Start with natural participation in one chat, then adjust frequency, routine, and prompts from experience. You can reopen this tutorial from the left sidebar at any time.",
+          "tip_title": "Tell me what is confusing or missing",
+          "tip": "Your ideas and suggestions help make this plugin easier to use. If you find a problem, cannot understand a setting, or have a feature idea, open a new GitHub issue. Sign in with your GitHub account to submit your feedback.",
+          "open": "Share feedback on GitHub ↗",
+          "copy": "Copy feedback link",
+          "fallback": "If the link does not open, copy it into your browser's address bar. For a bug report, include the plugin version, what you wanted to do, and what happened.",
+          "copy_failed": "Copy this address manually: "
+        }
       },
       "static": {
         "brand": "Active Conversation Console",
@@ -1796,6 +2072,14 @@
     }
   },
   "placeholders": {
+    "time_period": {
+      "description": "Time of day in this session’s timezone, for choosing a greeting: 00–05 凌晨, 06–08 早晨, 09–11 上午, 12–13 中午, 14–17 下午, 18–23 晚上. Values are in Chinese.",
+      "example": "下午 (afternoon)"
+    },
+    "session_name": {
+      "description": "The current group or private chat’s display name, using the same saved name shown beside its SID in the console. Returns 未知 if unavailable.",
+      "example": "Weekend plans"
+    },
     "schedule_current": {
       "description": "Ongoing schedules in this session; an empty list when disabled or none apply",
       "example": "Filled from this session at runtime"
@@ -1977,140 +2261,140 @@
   },
   "phases": {
     "queue": "Waiting for a proactive execution slot",
-    "session_lock": "Waiting for the native session lock",
+    "session_lock": "Waiting for the session to become available",
     "checks": "Checking session conditions",
-    "conversation": "Reading the native conversation branch",
+    "conversation": "Reading the original conversation",
     "context": "Preparing persona and chat references",
-    "build": "Building the native agent",
-    "request_hooks": "Running native request hooks",
-    "reset": "Initializing the native agent",
-    "agent": "Native agent scheduling / retries",
-    "context_processing": "Native context processing / compression",
-    "agent_hooks": "Running native agent / tool hooks",
+    "build": "Creating the chat assistant",
+    "request_hooks": "Running chat request processing steps",
+    "reset": "Initializing the chat assistant",
+    "agent": "Chat assistant processing, including retries",
+    "context_processing": "Organizing or compressing context",
+    "agent_hooks": "Running chat and tool processing steps",
     "llm": "Waiting for the chat model",
-    "tool": "Running a native tool",
-    "send": "Running native send tool (media preparation and platform delivery)",
-    "history": "Saving native conversation history",
+    "tool": "Executing a tool",
+    "send": "Preparing media and sending messages",
+    "history": "Saving conversation history",
     "complete": "Finished"
   },
   "diagnostics": {
     "AGENDA_RESTORE_FAILED": {
-      "message": "Schedule load/recovery failed. Original file protected; plugin paused. Check agenda.json and configuration, then reload.",
+      "message": "Schedule load or recovery failed. Original data protected; plugin paused. Check agenda.json and configuration, then reload.",
       "action": "",
       "tab": null
     },
     "AGENDA_SAVE_FAILED": {
-      "message": "Schedule/configuration save incomplete. Recovery data retained and plugin paused. Reload to recover; do not write an old draft.",
+      "message": "Schedule save incomplete. Reload to confirm the result; do not overwrite it with an old draft.",
       "action": "Refresh schedules to confirm the save. If failures persist, check permissions and logs.",
       "tab": "schedule"
     },
     "AGENDA_TIMEZONE_INVALID": {
-      "message": "Invalid schedule timezone. Preview uses system timezone; correct the setting.",
+      "message": "Invalid schedule timezone. Using the system timezone temporarily; correct the setting.",
       "action": "",
       "tab": null
     },
     "AGENDA_CONTEXT_UNSUPPORTED": {
-      "message": "Temporary message-content API unavailable. Schedule injection skipped to protect history. Upgrade AstrBot.",
+      "message": "Temporary content API unavailable. Schedule injection skipped; upgrade AstrBot.",
       "action": "",
       "tab": null
     },
     "EMPTY_SESSION_GROUP": {
-      "message": "Empty groups have no targets. Any group still enables whitelist mode.",
+      "message": "This group has no SIDs and applies to no sessions. Whitelist mode remains active.",
       "action": "",
       "tab": null
     },
     "IMAGE_CONTEXT_UNAVAILABLE": {
-      "message": "Read-only pending group image descriptions unavailable. Original history/media labels retained; images are not analyzed again.",
+      "message": "Existing group image descriptions unavailable. Original history and media labels retained; images will not be analyzed again.",
       "action": "",
       "tab": null
     },
     "JUDGMENT_INPUT": {
-      "message": "Judgment input prepared within budget. Token counts are estimates, not billing usage.",
+      "message": "Judgment input prepared. Token counts are estimates.",
       "action": "",
       "tab": null
     },
     "MODEL_RETRY": {
-      "message": "Temporary failure; retrying within this run's timeout and retry settings.",
+      "message": "Judgment request unsuccessful; waiting to retry.",
       "action": "",
       "tab": null
     },
     "INPUT_TOO_LARGE": {
-      "message": "History was trimmed, but fixed prompts/current input still exceed the budget. Shorten prompts or adjust the judgment budget.",
+      "message": "Judgment input still exceeds the budget after trimming old records. No interjection; shorten prompts or adjust the budget.",
       "action": "Shorten judgment prompts or adjust the input budget.",
       "tab": "context"
     },
     "PAGE_PREFERENCES_FAILED": {
-      "message": "Display preferences could not be saved. Runtime configuration is unaffected.",
+      "message": "Display preference read or write failed. Chat configuration is unaffected.",
       "action": "",
       "tab": null
     },
     "CONFIG_APPLIED": {
-      "message": "Settings saved and applied. Opportunities follow the active routine and quota.",
+      "message": "Settings saved and applied. Proactive opportunities will follow the new settings.",
       "action": "",
       "tab": null
     },
     "CONFIG_DEFAULTED": {
-      "message": "Some configuration shapes were incompatible and reset to current defaults. Check settings.",
+      "message": "Some configuration fields were incompatible and reset to defaults. Check the affected settings.",
       "action": "",
       "tab": null
     },
     "DIAGNOSTIC_CAPTURE_FAILED": {
-      "message": "Diagnostic snapshot could not be saved. Execution is unaffected; a summary will not be presented as full content.",
+      "message": "This replay snapshot could not be saved. Chat execution continues.",
       "action": "",
       "tab": null
     },
     "PAGE_READ_FAILED": {
-      "message": "Console read failed. Check the page API and provider status.",
+      "message": "Console data read failed.",
       "action": "",
       "tab": null
     },
     "CONFIG_SAVE_FAILED": {
-      "message": "Configuration save failed. Active settings were not switched. Refresh and check logs.",
+      "message": "Configuration save incomplete. Reload to confirm settings and schedules; do not overwrite them with an old draft.",
       "action": "",
       "tab": null
     },
     "SCHEDULE_REPAIRED": {
-      "message": "An invalid saved plan time or missing timezone was repaired for this session only.",
+      "message": "This session's schedule time was invalid or lacked a timezone; opportunities rescheduled.",
       "action": "",
       "tab": null
     },
     "ORIGINAL_ACTIVE_REPLY_ENABLED": {
-      "message": "AstrBot's built-in active reply is enabled for this session. Plugin interjections skipped; disable the built-in feature first.",
+      "message": "AstrBot's built-in active reply remains enabled. Plugin interjections yield in affected sessions; disable built-in active reply.",
       "action": "Disable AstrBot's built-in active reply in group context settings.",
       "tab": null
     },
     "CONFIG_INVALID": {
-      "message": "Some settings need correction; affected features are paused. Details identify the fields.",
+      "message": "Invalid settings. Affected features paused.",
       "action": "",
       "tab": null
     },
     "GROUP_HISTORY_DISABLED": {
-      "message": "Persistent group history is disabled; pending framework context and temporary messages were tried automatically.",
+      "message": "Persistent group message history is disabled; fallback sources were tried.",
       "action": "You can enable persistent group history in AstrBot. Fallback references were already tried automatically.",
       "tab": null
     },
     "GROUP_HISTORY_READ_FAILED": {
-      "message": "Persistent group history read failed; fallback records were tried. Replay includes the failing stage.",
+      "message": "Persistent group history read failed; fallback sources were tried. Exception locations are retained in details.",
       "action": "",
       "tab": null
     },
     "CONTEXT_HISTORY_INVALID": {
-      "message": "The current branch history is not a valid message list. This run was skipped; check AstrBot conversation data.",
+      "message": "Invalid conversation history. This run was skipped; check AstrBot conversation data.",
       "action": "",
       "tab": null
     },
     "CONTEXT_RUNTIME_FALLBACK": {
-      "message": "Using temporary plugin messages. Count follows AstrBot; records accumulate again after reload/restart and are not full group history. See this replay for source and counts.",
+      "message": "Using temporary plugin group messages with AstrBot's count limit. Records accumulate again after reload or restart and may be incomplete.",
       "action": "Temporary group messages are in use and accumulate again after reload. Other features can work normally.",
       "tab": "context"
     },
     "CONTEXT_PREPARED": {
-      "message": "Chat references prepared. See replay for sources, counts and trimming.",
+      "message": "Chat reference data prepared.",
       "action": "",
       "tab": null
     },
     "PROVIDER_MISSING": {
-      "message": "Judgment model missing or unavailable. Check the selected AstrBot provider.",
+      "message": "Judgment model missing or unavailable. No interjection; check the selected provider.",
       "action": "Select an available judgment provider.",
       "tab": "interjection"
     },
@@ -2120,117 +2404,117 @@
       "tab": "interjection"
     },
     "MODEL_INVALID": {
-      "message": "Judgment returned an invalid format or score. No interjection this round.",
+      "message": "Invalid judgment response format or score. No interjection this round.",
       "action": "Check that the model returns JSON with a valid score.",
       "tab": "interjection"
     },
     "MODEL_ERROR": {
-      "message": "Judgment model call failed. No interjection this round; check the provider service.",
+      "message": "Judgment model call failed. No interjection this round.",
       "action": "Check the selected model service, connection and quota.",
       "tab": "interjection"
     },
     "JEV_CONFIG": {
-      "message": "Invalid Jev connection settings. Check the compatible endpoint and API key.",
+      "message": "Invalid Jev endpoint settings. No interjection; check the address and API key.",
       "action": "Enter a compatible Jev endpoint and key.",
       "tab": "interjection"
     },
     "JEV_HTTP": {
-      "message": "Jev did not accept the request. No interjection this round; check quota, credentials and service status.",
+      "message": "Jev request failed. No interjection; HTTP status and service error code are retained in details.",
       "action": "Check Jev endpoint, key, balance and HTTP status.",
       "tab": "interjection"
     },
     "DECISION_COMPLETED": {
-      "message": "Interjection scoring completed. Passing the threshold still requires session checks. See the score and final result in details.",
+      "message": "Interjection scoring completed. Passing the threshold still requires final checks before speaking.",
       "action": "",
       "tab": null
     },
     "DECISION_STALE": {
-      "message": "New messages or cooldown made the judgment stale; it was discarded.",
+      "message": "Interjection judgment discarded. No interjection this round.",
       "action": "",
       "tab": null
     },
     "COOLDOWN": {
-      "message": "The bot spoke recently. Shared cooldown prevents an interjection for now.",
+      "message": "Sending cooldown is active. No interjection this round.",
       "action": "",
       "tab": null
     },
     "AGENT_ACTIVE": {
-      "message": "The session agent is busy. No duplicate activation.",
+      "message": "This session's chat assistant is busy. No interjection this round.",
       "action": "",
       "tab": null
     },
     "NO_CONVERSATION": {
-      "message": "No native conversation branch yet. Chat normally with the bot or use /new first.",
+      "message": "No conversation branch yet. No interjection; chat normally once or use /new.",
       "action": "Chat normally with the bot in this session first.",
       "tab": null
     },
     "AGENT_REQUESTED": {
-      "message": "Interjection judgment passed and was handed to the native agent.",
+      "message": "Interjection checks passed; handed to the AstrBot chat assistant.",
       "action": "",
       "tab": null
     },
     "AGENT_STARTED": {
-      "message": "The native agent started proactive chat.",
+      "message": "Proactive chat assistant started.",
       "action": "",
       "tab": null
     },
     "AGENT_DONE": {
-      "message": "The chat agent finished this round. See the sending result to confirm delivery.",
+      "message": "Chat assistant finished. Delivery is determined by sending confirmation records.",
       "action": "",
       "tab": null
     },
     "MESSAGE_SENT": {
-      "message": "Message sent successfully. This proactive round counts once.",
+      "message": "Message delivery confirmed.",
       "action": "",
       "tab": null
     },
     "ACTIVATION_PROMPT_INJECTED": {
-      "message": "Activation instructions injected. External text is passed as reference data at user priority.",
+      "message": "Activation prompt injected. External text is passed as user-level reference data.",
       "action": "",
       "tab": null
     },
     "PROACTIVE_SCHEDULED": {
-      "message": "Today's random opportunities prepared. Routine, cooldown and session checks still apply at execution.",
+      "message": "Random chat opportunities scheduled for the day. Routine, cooldown and session checks still apply at execution.",
       "action": "",
       "tab": null
     },
     "PROACTIVE_SKIPPED": {
-      "message": "This opportunity failed routine, quota, cooldown, session or platform checks and was skipped.",
+      "message": "This proactive opportunity was skipped.",
       "action": "",
       "tab": null
     },
     "PROACTIVE_SEND_SKIPPED": {
-      "message": "A pre-send check suppressed sending. This is a runtime restriction, not a model-call failure.",
+      "message": "Pre-send runtime conditions blocked this send.",
       "action": "",
       "tab": null
     },
     "PROACTIVE_NO_SEND": {
-      "message": "Sending is not confirmed. Check the final run result.",
+      "message": "Assistant execution finished without confirmed delivery; awaiting the final run result.",
       "action": "",
       "tab": null
     },
     "PROACTIVE_HISTORY_SAVED": {
-      "message": "Sent content was saved to the original conversation as a regular assistant message.",
+      "message": "Sent messages saved to the original conversation history.",
       "action": "",
       "tab": null
     },
     "PROACTIVE_HISTORY_FAILED": {
-      "message": "The message was sent, but saving it to conversation history failed. Check the error details below.",
+      "message": "Message sent, but conversation history save failed.",
       "action": "",
       "tab": null
     },
     "PROACTIVE_QUOTA_USED": {
-      "message": "Completed without sending and consumed one proactive attempt. Sending cooldown and unanswered count are unchanged.",
+      "message": "Run completed normally without sending. One proactive attempt used; cooldown and unanswered count are unchanged.",
       "action": "",
       "tab": null
     },
     "PROACTIVE_RUN_FAILED": {
-      "message": "Proactive execution failed or timed out. This opportunity ended; already sent content is retained.",
+      "message": "Proactive execution failed and this opportunity ended. Already sent messages are retained.",
       "action": "",
       "tab": null
     },
     "PROACTIVE_TIMEOUT": {
-      "message": "Proactive whole-run limit reached. Check the current stage, timings and latest model/tool results.",
+      "message": "Proactive chat reached its whole-run time limit.",
       "action": "Inspect the stalled stage. Adjust the extra whole-run timeout if a slow model needs more time.",
       "tab": "context"
     },
@@ -2240,144 +2524,179 @@
       "tab": null
     },
     "PROACTIVE_HOOK_FAILED": {
-      "message": "A processing step failed. See the final run summary for the overall result.",
+      "message": "A chat processing step failed. See the final run result.",
       "action": "",
       "tab": null
     },
     "PROACTIVE_LLM_STARTED": {
-      "message": "Calling the native chat model. Timing includes provider-internal retries.",
+      "message": "Chat model call started. Timing includes provider-internal retries.",
       "action": "",
       "tab": null
     },
     "PROACTIVE_LLM_FINISHED": {
-      "message": "Native model call returned.",
+      "message": "Chat model call returned.",
       "action": "",
       "tab": null
     },
     "PROACTIVE_LLM_ATTEMPT_ERROR": {
-      "message": "This model attempt failed. AstrBot may still retry or use a fallback; the overall result is pending.",
+      "message": "This chat model call failed. AstrBot may retry or switch to a fallback model.",
       "action": "",
       "tab": null
     },
     "PROACTIVE_TOOL_FAILED": {
-      "message": "Native tool failed. AstrBot may return the error to the model and continue.",
+      "message": "Tool execution failed. AstrBot may continue; see the final run result.",
       "action": "Inspect this tool’s returned error. The final run result determines its effect.",
       "tab": null
     },
     "PROACTIVE_NATIVE_ERROR": {
-      "message": "AstrBot declared this agent run failed. Inspect model attempts and tool records.",
+      "message": "Proactive chat did not complete normally.",
       "action": "",
       "tab": null
     },
     "PROACTIVE_COMPLETED": {
-      "message": "Proactive run ended. Details distinguish sending from subsequent execution results.",
+      "message": "Proactive chat ended.",
       "action": "",
       "tab": null
     },
     "PROACTIVE_CLEANUP_PENDING": {
-      "message": "A tool ignored cancellation and cleanup timed out. Proactive features paused. Resolve the tool or restart AstrBot to avoid duplicates.",
+      "message": "Tools remain active after cancellation. Plugin paused; resolve the tools or restart AstrBot if needed.",
       "action": "Resolve unfinished tools or restart AstrBot to avoid duplicate execution.",
       "tab": null
     },
     "PROACTIVE_RUNNER_UNSUPPORTED": {
-      "message": "Proactive chat requires the native local runner. Session skipped.",
+      "message": "Proactive chat skipped: this session does not use AstrBot's built-in local runner.",
       "action": "",
       "tab": null
     },
     "PLATFORM_PROACTIVE_UNAVAILABLE": {
-      "message": "Target platform disconnected or does not support proactive sending. Skipped.",
+      "message": "Proactive chat skipped: target platform disconnected or proactive sending unsupported.",
       "action": "",
       "tab": null
     },
     "SESSION_LLM_DISABLED": {
-      "message": "LLM is disabled in this session. Proactive chat skipped.",
+      "message": "Chat model disabled for this session. Proactive chat skipped.",
       "action": "",
       "tab": null
     },
     "BARE_SID_AMBIGUOUS": {
-      "message": "A numeric SID cannot identify the platform. Enter a full SID.",
+      "message": "A numeric SID cannot distinguish platforms. Enter a full SID.",
       "action": "",
       "tab": null
     },
     "SESSION_CAPACITY": {
-      "message": "The 500-session capacity was reached. Narrow the whitelist.",
+      "message": "Session capacity reached (500). Narrow the enabled scope.",
       "action": "",
       "tab": null
     },
     "STATE_RESTORE_FAILED": {
-      "message": "Runtime restore failed. Plugin paused to protect existing data.",
+      "message": "Runtime state restore failed. Plugin paused to protect original data.",
       "action": "",
       "tab": null
     },
     "STATE_SAVE_FAILED": {
-      "message": "Runtime state save failed. Counters and plans may not recover after restart.",
+      "message": "Runtime state save failed. Counters and opportunities may not recover after restart.",
       "action": "Check plugin-data write permissions and disk space.",
       "tab": null
     },
     "SCHEDULER_FAILED": {
-      "message": "Scheduler failed; retries in 60 seconds. Normal operation follows deadlines with lightweight clock checks.",
+      "message": "Scheduler failed; retrying in 60 seconds.",
       "action": "Scheduling retries automatically. If it keeps failing, inspect the exception type in logs.",
       "tab": "schedule"
     },
     "PLUGIN_INITIALIZED": {
-      "message": "Plugin initialized. Check each feature's configuration status.",
+      "message": "Plugin initialized.",
       "action": "",
       "tab": null
     },
     "PLUGIN_TERMINATED": {
-      "message": "Plugin stopped. Alarm and tasks cancelled.",
+      "message": "Plugin stopped. Scheduled and running tasks cancelled.",
       "action": "",
       "tab": null
     },
     "INTERJECTION_FAILED": {
-      "message": "Interjection execution failed. Check the exception type and code location.",
+      "message": "Interjection execution failed.",
       "action": "",
       "tab": null
     },
     "PROACTIVE_REALLOCATED": {
       "action": "",
       "tab": null,
-      "message": "Remaining opportunities today were redistributed for this session."
+      "message": "Remaining proactive chat opportunities for the day were redistributed."
     },
     "PROACTIVE_AGENT_BUILD_FAILED": {
       "action": "",
       "tab": null,
-      "message": "Chat agent could not start. Check this session’s model and agent settings."
+      "message": "Proactive chat assistant failed to start. Check this session's model and runner settings."
     },
     "PROACTIVE_SEND_TOOL_MISSING": {
       "action": "",
       "tab": null,
-      "message": "Native send tool unavailable. This proactive run stopped."
+      "message": "AstrBot's sending tool is missing. This proactive run stopped."
     },
     "AGENDA_TOOL_FAILED": {
       "action": "",
       "tab": null,
-      "message": "Schedule operation not confirmed. Refresh schedules or inspect details."
+      "message": "Schedule operation completion unconfirmed. Refresh schedules to verify the result."
     },
     "INCOMING_RECORDED": {
       "action": "",
       "tab": null,
-      "message": "Session message activity recorded."
+      "message": "Message activity recorded."
     },
     "SCOPE_MISS": {
       "action": "",
       "tab": null,
-      "message": "This session is outside the plugin scope."
+      "message": "Session outside the plugin's enabled scope; skipped."
     },
     "NATIVE_AGENT_BEGIN": {
       "action": "",
       "tab": null,
-      "message": "AstrBot’s chat agent started processing this session."
+      "message": "AstrBot chat assistant started processing the session."
     },
     "AGENDA_CONFIGLESS_RECOVERED": {
-      "message": "Ignored an empty configuration intent left by an earlier failure. Existing schedules and configuration restored.",
+      "message": "Ignored an empty configuration record left by an older failure. Schedules and current configuration restored.",
       "action": "",
       "tab": null
     },
     "PROACTIVE_TEST_START_FAILED": {
-      "message": "The start result is unconfirmed. Refresh status and decision replay before trying again.",
+      "message": "Manual test start unconfirmed. Refresh status and replay before trying again.",
       "action": "",
       "tab": "traces"
+    },
+    "DECISION_HTTP": {
+      "message": "Judgment endpoint request failed. No interjection this round.",
+      "action": "Check the selected decision endpoint, API key and model name.",
+      "tab": "interjection"
+    },
+    "DECISION_CONFIG": {
+      "message": "Invalid judgment endpoint settings. No interjection this round.",
+      "action": "Check the selected decision endpoint, API key and model name.",
+      "tab": "interjection"
+    },
+    "MODEL_REFUSAL": {
+      "message": "Judgment model refused this request. No interjection this round.",
+      "action": "Review the judgment instructions and context, or choose another decision model.",
+      "tab": "interjection"
+    },
+    "DUPLICATE_SID_REMOVED": {
+      "message": "Duplicate SIDs in the session group were merged.",
+      "action": "",
+      "tab": null
+    },
+    "PROACTIVE_REALLOCATION_FAILED": {
+      "message": "Proactive opportunity redistribution incomplete. Refresh to confirm current opportunities.",
+      "action": "",
+      "tab": null
+    },
+    "MODE_INVALID": {
+      "message": "Invalid judgment mode. No interjection; select a valid mode.",
+      "action": "",
+      "tab": null
+    },
+    "INTERJECTION_IMAGE_FAILED": {
+      "message": "Interjection image preparation failed. This image was skipped; processing continues.",
+      "action": "",
+      "tab": null
     }
   },
   "tools": {

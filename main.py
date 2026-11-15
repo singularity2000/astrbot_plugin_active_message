@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 # 本文件的插件版本只改这里；对外发布时请同步 metadata.yaml 的 version。
-PLUGIN_VERSION = "1.8.0"
+PLUGIN_VERSION = "1.9.0"
 
 import asyncio
 import copy
@@ -70,7 +70,7 @@ class ActiveMessagePlugin(Star):
         self.agenda_store = AgendaStore(StarTools.get_data_dir(PLUGIN_ID) / "agenda.json")
         self.scopes = self.settings.scopes
         self._scope_error = bool(self.settings.scope_error)
-        self.traces = TraceStore(self.settings.raw.get("diagnostics"), (self.plugin_config.decision.jev_api_key,))
+        self.traces = TraceStore(self.settings.raw.get("diagnostics"), self.plugin_config.decision.api_keys)
         self.decision_client = DecisionClient(context, capture=self._capture, report=self._decision_report)
         self.observer = Observability(getattr(self, "logger", fallback_logger))
         self.observer.sink = self._trace_log
@@ -375,7 +375,7 @@ class ActiveMessagePlugin(Star):
                 self._scope_error = bool(self.settings.scope_error)
                 self._model_slots = asyncio.Semaphore(self.plugin_config.judgment_concurrency)
                 self._proactive_slots = asyncio.Semaphore(self.plugin_config.proactive_concurrency)
-                self.traces = TraceStore(self.settings.raw.get("diagnostics"), (self.plugin_config.decision.jev_api_key,))
+                self.traces = TraceStore(self.settings.raw.get("diagnostics"), self.plugin_config.decision.api_keys)
                 links_ready = True
         except Exception as exc:
             self.observer.error("AGENDA_RESTORE_FAILED", exc,
@@ -641,7 +641,14 @@ class ActiveMessagePlugin(Star):
             stale = (current is None or getattr(current, "cid", None) != getattr(conversation, "cid", None)
                      or time.monotonic() - snapshot_at > cfg.decision_max_age_seconds)
             if stale or generation != state.generation or not self._available() or event.is_stopped() or state.agent_active or self._cooling(state, sid):
-                self.observer.log("debug", "DECISION_STALE", sid=sid, run_id=run_id)
+                reason = ("原会话对话记录已不存在" if current is None else
+                          "原会话对话分支已切换" if getattr(current, "cid", None) != getattr(conversation, "cid", None) else
+                          "判断结果已超过有效期" if stale else
+                          "会话状态已变化" if generation != state.generation else
+                          "插件已停止、暂停或正在更新" if not self._available() else
+                          "当前消息处理已停止" if event.is_stopped() else
+                          "本会话聊天助手已在运行" if state.agent_active else "已进入发言冷却期")
+                self.observer.log("debug", "DECISION_STALE", sid=sid, run_id=run_id, explanation=reason)
                 self.traces.finish(run_id, "旧判断已作废")
                 return None
             score = build_score_breakdown(model_score=decision.score, activity_score=float(values["activity_score"]),
@@ -668,8 +675,8 @@ class ActiveMessagePlugin(Star):
                 if isinstance(component, Image):
                     try:
                         image_urls.append(await component.convert_to_file_path())
-                    except Exception:
-                        fallback_logger.exception("智能插话处理图片失败")
+                    except Exception as exc:
+                        self.observer.error("INTERJECTION_IMAGE_FAILED", exc, sid=sid, run_id=run_id)
             event.set_extra(META_KEY, {"plugin":PLUGIN_ID, "run_id":run_id, "trigger_type":"智能插话"})
             request = event.request_llm(prompt=event.message_str, session_id=event.session_id,
                                         image_urls=image_urls, conversation=current)
@@ -704,6 +711,12 @@ class ActiveMessagePlugin(Star):
         meta = event.get_extra(META_KEY, {})
         if not isinstance(meta, dict) or meta.get("plugin") != PLUGIN_ID:
             return
+        if meta.get("trigger_type") == "智能插话":
+            scene_prompt = self._config_for(sid).interjection_scene_prompt
+            if scene_prompt:
+                from astrbot.core.agent.message import TextPart
+                # This turn's scene is provider-facing only, never saved in history.
+                req.extra_user_content_parts.append(TextPart(text=scene_prompt).mark_as_temp())
         tools = getattr(req, "func_tool", None)
         self._capture(meta["run_id"], "插件请求钩子快照（非最终网络报文）", {
             "system_prompt":req.system_prompt, "prompt":getattr(req, "prompt", ""), "contexts":getattr(req, "contexts", []),
@@ -837,7 +850,9 @@ class ActiveMessagePlugin(Star):
                 meta["progress"].sent = True
             plugin_initiated = meta.get("plugin") == PLUGIN_ID and meta.get("trigger_type") in {"智能插话", "主动聊天"}
             self.observer.log("info" if plugin_initiated else "debug", "MESSAGE_SENT", sid=sid, run_id=meta.get("run_id"), proactive=proactive,
-                              daily_proactive_sent=self.runtime.get(sid).daily_proactive_sent)
+                              daily_proactive_sent=self.runtime.get(sid).daily_proactive_sent,
+                              trigger_type=meta.get("trigger_type", "普通回复"), manual_test=bool(meta.get("manual_test")),
+                              quota_counted=count_turn)
             await self._persist_state()
 
     async def _values(self, event: AstrMessageEvent, conversation: Any, trigger_type: str) -> dict[str, Any]:
@@ -865,6 +880,7 @@ class ActiveMessagePlugin(Star):
         prompt = text_only(prompt, cfg.message_max_chars)
         proactive = trigger_type == "主动聊天"
         values = make_values(now=now, sid=sid, platform=platform_name, group_id=event.get_group_id() or "",
+                           session_name=self.page_api.session_names.get(sid, ""),
                            sender_id="" if proactive else event.get_sender_id(), sender_name="" if proactive else event.get_sender_name(),
                            current_message=text_only(event.get_message_outline() or event.get_message_str(), cfg.message_max_chars),
                            message_time=getattr(event.message_obj, "timestamp", now.timestamp()),
@@ -1231,17 +1247,28 @@ class ActiveMessagePlugin(Star):
                           and time.monotonic() >= progress.deadline_at))
             native_failed = isinstance(exc, NativeAgentError) and not timed_out
             progress.result = "timeout" if timed_out else "failed"
+            failure_reasons = {
+                "PROACTIVE_AGENT_BUILD_FAILED": "聊天助手构建未完成",
+                "NATIVE_AGENT_ERROR": "聊天助手最终返回错误状态",
+                "NATIVE_AGENT_NOT_COMPLETED": "聊天助手未正常完成",
+                "PROACTIVE_HISTORY_FAILED": "已发送消息的会话历史保存失败",
+            }
+            failure_code = (exc.args[0] if native_failed and exc.args and isinstance(exc.args[0], str)
+                            and exc.args[0] in failure_reasons else None)
             if native_failed and str(exc) == "PROACTIVE_HISTORY_FAILED":
                 progress.outcome = "已发送，任务结束；聊天历史保存失败"
             elif native_failed:
-                progress.outcome = "已发送，后续原生 Agent 最终失败" if progress.sent else "原生 Agent 最终失败"
+                reason = failure_reasons.get(failure_code, "聊天助手未正常完成")
+                progress.outcome = ("已发送；后续失败：" if progress.sent else "本轮失败：") + reason
             else:
                 suffix = "超时" if timed_out else "失败"
                 phase = progress.snapshot()["phase_label"]
                 progress.outcome = ("已发送，后续" if progress.sent else "任务") + suffix + "：" + phase
             code = "PROACTIVE_TIMEOUT" if timed_out else "PROACTIVE_NATIVE_ERROR" if native_failed else "PROACTIVE_RUN_FAILED"
             self.observer.error(code, exc,
-                                sid=sid, run_id=meta["run_id"], **progress.snapshot())
+                                sid=sid, run_id=meta["run_id"],
+                                **({"failure_code": failure_code, "explanation": failure_reasons[failure_code]} if failure_code else {}),
+                                **progress.snapshot())
         finally:
             outcome = progress.outcome or ("已发送，未确认任务完成" if progress.sent else "任务结束，未确认发送")
             if any(not task.done() for task in progress.active_tools):
@@ -1334,6 +1361,7 @@ class ActiveMessagePlugin(Star):
                 # transaction; never overwrite it with a stale in-memory copy.
                 self._valid = False
                 self.observer.error("AGENDA_SAVE_FAILED", exc,
+                                    plugin_paused=not self._valid, agenda_ready=self.agenda_store.ready,
                                     explanation=str(exc) if isinstance(exc, AgendaStoreError) else "保存中断；请重载恢复。")
                 raise
             candidate.scopes.inherit_observations(self.scopes)
@@ -1350,7 +1378,7 @@ class ActiveMessagePlugin(Star):
             self._proactive_valid = candidate.global_entry.valid("proactive")
             self._model_slots = asyncio.Semaphore(self.plugin_config.judgment_concurrency)
             self._proactive_slots = asyncio.Semaphore(self.plugin_config.proactive_concurrency)
-            self.traces = TraceStore(candidate.raw.get("diagnostics"), (self.plugin_config.decision.jev_api_key,))
+            self.traces = TraceStore(candidate.raw.get("diagnostics"), self.plugin_config.decision.api_keys)
             self._warned.clear()
             for warning in candidate.warnings:
                 self.observer.log("warning", warning["code"], group_index=warning["group_index"], explanation=warning["message"])

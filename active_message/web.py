@@ -19,8 +19,9 @@ KEEP_SECRET = "__ACTIVE_MESSAGE_KEEP_SECRET__"
 def public_config(raw):
     result = copy.deepcopy(raw)
     decision = result.get("interjection", {}).get("decision", {})
-    if decision.get("jev_api_key"):
-        decision["jev_api_key"] = KEEP_SECRET
+    for key in ("jev_api_key", "openai_api_key", "gemini_api_key", "perplexity_api_key"):
+        if decision.get(key):
+            decision[key] = KEEP_SECRET
     return result
 
 
@@ -169,8 +170,9 @@ class PageAPI:
         if problems:
             raise ValueError("；".join(path + "：" + hint for path, hint in problems))
         decision = raw.get("interjection", {}).get("decision", {})
-        if decision.get("jev_api_key") == KEEP_SECRET:
-            decision["jev_api_key"] = self.plugin.settings.config.decision.jev_api_key
+        for key in ("jev_api_key", "openai_api_key", "gemini_api_key", "perplexity_api_key"):
+            if decision.get(key) == KEEP_SECRET:
+                decision[key] = getattr(self.plugin.settings.config.decision, key)
         if not isinstance(raw.get("session_groups", []), list):
             raise ValueError("会话组必须为列表。")
         retained = {g.get("agenda_id") for g in raw.get("session_groups", [])}
@@ -201,9 +203,15 @@ class PageAPI:
             for provider in self.plugin.context.get_all_providers():
                 meta = provider.meta()
                 providers.append({"id":str(meta.id), "name":str(getattr(meta, "model", "") or meta.id)})
+            decision_providers = []
+            manager = getattr(self.plugin.context, "provider_manager", None)
+            for provider in getattr(manager, "decision_provider_insts", []):
+                meta = provider.meta()
+                decision_providers.append({"id":str(meta.id), "name":str(getattr(meta, "model", "") or meta.id)})
             return self._response({"config":config, "schema":metadata, "agenda_data":agenda_data,
                                    "session_names": self.session_names,
-                                   "revision":revision, "providers":providers, "errors":self.plugin.settings.blocking_errors(),
+                                   "revision":revision, "providers":providers, "decision_providers":decision_providers,
+                                   "errors":self.plugin.settings.blocking_errors(),
                                    "warnings":self.plugin.settings.warnings, "placeholders":placeholder_catalog(),
                                    "preferences":preferences, "translations": catalogs(),
                                    "diagnostics":{code: {"message": message,
@@ -212,7 +220,7 @@ class PageAPI:
                                        for code, message in MESSAGES.items()}})
         except (ValueError, PermissionError) as exc: return self._response(error=str(exc))
         except Exception:
-            self.plugin.observer.log("warning", "PAGE_READ_FAILED", explanation="无法读取配置或 Provider 列表。")
+            self.plugin.observer.log("warning", "PAGE_READ_FAILED", explanation="无法读取配置、日程或模型提供商列表。")
             return self._response(error="读取配置失败，请查看插件日志。")
 
     async def status(self):
@@ -436,7 +444,8 @@ class PageAPI:
                                        "agenda_data":self._agenda_snapshot()})
         except (ValueError, PermissionError) as exc: return self._response(error=str(exc))
         except Exception as exc:
-            self.plugin.observer.error("CONFIG_SAVE_FAILED", exc)
+            self.plugin.observer.error("CONFIG_SAVE_FAILED", exc,
+                                       plugin_paused=not self.plugin._valid, agenda_ready=self.plugin.agenda_store.ready)
             return self._response(error="保存未完成，日程可能已安全落盘；请查看日志并重载恢复，不要用旧草稿覆盖。")
 
     async def agenda_data(self):
@@ -448,7 +457,7 @@ class PageAPI:
         except (ValueError, PermissionError) as exc:
             return self._response(error=str(exc))
         except Exception as exc:
-            self.plugin.observer.error("PAGE_READ_FAILED", exc)
+            self.plugin.observer.error("PAGE_READ_FAILED", exc, explanation="日程读取失败，已有数据未覆盖。")
             return self._response(error="日程读取失败，请检查日志；已有数据不会被覆盖。")
 
     async def agenda(self):
@@ -528,7 +537,8 @@ class PageAPI:
         except (ValueError, PermissionError) as exc:
             return self._response(error=str(exc))
         except Exception as exc:
-            self.plugin.observer.error("AGENDA_SAVE_FAILED", exc)
+            self.plugin.observer.error("AGENDA_SAVE_FAILED", exc,
+                                       plugin_paused=not self.plugin._valid, agenda_ready=self.plugin.agenda_store.ready)
             return self._response(error="日程保存未完成，请刷新日程确认结果；输入仍保留。如持续失败，请检查日志。")
 
     @staticmethod
@@ -551,11 +561,18 @@ class PageAPI:
             data = await self._body()
             request = self._auth()
             allowed = {"tab": {"overview", "traces", "groups", "interjection", "proactive", "schedule", "context"},
+                       "placeholder_sort": {"recommended", "category", "name", "manual"},
                        "theme": {"auto", "light", "dark"}, "language": {"zh-CN", "en-US"},
                        "tutorial_seen": {True, False}, "trace_live": {True, False}, "overview_live": {True, False}}
             patch = {}
             for key, value in data.items():
-                if key == "agenda_page_size":
+                if key == "placeholder_order":
+                    names = {row["name"] for row in placeholder_catalog()}
+                    if (not isinstance(value, list) or len(value) > len(names)
+                            or any(not isinstance(name, str) or name not in names for name in value)):
+                        raise ValueError("占位符顺序无效，请刷新页面后重试。")
+                    value = list(dict.fromkeys(value))
+                elif key == "agenda_page_size":
                     if type(value) is not int or not 1 <= value <= 100:
                         raise ValueError("每页日程数量需要 1～100 的整数。")
                 elif key in {"trace_kinds", "trace_results"}:

@@ -53,6 +53,7 @@ def make_values(
     now: datetime,
     sid: str,
     platform: str,
+    session_name: str = "",
     group_id: str = "",
     sender_id: str = "",
     sender_name: str = "",
@@ -66,7 +67,7 @@ def make_values(
     silence_seconds: float | None = None,
     activity_score: float = 0.0,
     energy_score: float = 1.0,
-    threshold: float = 0.7,
+    threshold: float = 0.8,
     routine_state: str = "正常",
     trigger_type: str = "智能插话",
     last_human_at: float | None = None,
@@ -92,6 +93,10 @@ def make_values(
         "time": format_timestamp(message_time) if message_time else current,
         "date": now.strftime("%Y-%m-%d"),
         "weekday": ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")[now.weekday()],
+        "time_period": ("凌晨" if now.hour < 6 else "早晨" if now.hour < 9 else
+                        "上午" if now.hour < 12 else "中午" if now.hour < 14 else
+                        "下午" if now.hour < 18 else "晚上"),
+        "session_name": session_name or "未知",
         "platform": platform,
         "platform_id": platform_id,
         "message_type": message_type,
@@ -125,7 +130,7 @@ def make_values(
 
 
 # Only code-produced, bounded control values may be interpolated in system text.
-CONTROL_FIELDS = {"now", "time", "date", "weekday", "message_type", "chat_type",
+CONTROL_FIELDS = {"now", "time", "date", "weekday", "time_period", "message_type", "chat_type",
                   "group_message_count", "silence_seconds", "activity_score", "energy_score",
                   "model_score", "score", "threshold", "activity_level", "routine_state", "trigger_type",
                   "timezone", "ai_last_sent_time_ago", "proactive_remaining",
@@ -146,11 +151,23 @@ def render_system_template(template: str, values: dict[str, Any]) -> tuple[str, 
 
 
 PLACEHOLDER_EXAMPLES = {key: row["example"] for key, row in catalog()["placeholders"].items()}
+PLACEHOLDER_CATEGORIES = {
+    "time": {"now", "time", "date", "weekday", "timezone", "time_period", "routine_state"},
+    "session": {"session_name", "persona_name", "persona_prompt", "platform", "platform_id",
+                "message_type", "chat_type", "session_id", "sid", "group_id", "sender_id",
+                "sender_name", "user_context"},
+    "messages": {"conversation_history", "current_message", "image_descriptions", "recent_messages"},
+    "activity": {"group_message_count", "silence_seconds", "activity_score", "energy_score",
+                 "threshold", "activity_level", "ai_last_sent_time_ago", "user_last_message_time",
+                 "user_last_message_time_ago", "ai_last_sent_time"},
+    "proactive": {"unreplied_count", "proactive_remaining", "trigger_type"},
+    "schedule": {"schedule_current", "schedule_upcoming"},
+}
 
 
 def placeholder_catalog():
     """Shared allow-list for validation, native hints and the Pages reference panel."""
-    common = ["now", "date", "weekday", "timezone", "routine_state", "persona_name", "current_message",
+    common = ["now", "date", "weekday", "time_period", "timezone", "routine_state", "session_name", "persona_name", "current_message",
               "decision_reason", "schedule_current", "schedule_upcoming", "user_last_message_time_ago",
               "ai_last_sent_time_ago", "unreplied_count", "proactive_remaining", "activity_score", "energy_score",
               "model_score", "score", "threshold", "trigger_type", "chat_type", "sender_name", "sender_id"]
@@ -158,5 +175,6 @@ def placeholder_catalog():
     message_only = {"sender_id", "sender_name", "current_message", "time"}
     return [{"name": key, "token": "{" + key + "}", "description": PLACEHOLDER_DESCRIPTIONS[key],
              "example": PLACEHOLDER_EXAMPLES.get(key, "由当前会话实时填入"),
+             "category": next((name for name, keys in PLACEHOLDER_CATEGORIES.items() if key in keys), "activity"),
              "phases": ["decision"] if key in message_only else ["proactive"] if key == "proactive_remaining" else ["decision", "proactive"]}
             for key in order if key not in POST_DECISION]

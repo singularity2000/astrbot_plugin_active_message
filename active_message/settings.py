@@ -13,7 +13,7 @@ from .sessions import SessionScopes
 from .agenda import Agenda, config_only, event_schema, normalize_agenda_links, populate_agenda_choices
 from .prompts import validate_template
 from .schedule import get_timezone, parse_time_ranges
-from .decisions import DecisionError, validate_jev_endpoint
+from .decisions import DecisionError, validate_decision_endpoint, validate_decision_proxy
 
 
 SCHEMA_PATH = Path(__file__).resolve().parents[1] / "_conf_schema.json"
@@ -370,15 +370,25 @@ def validate_config(config, raw=None) -> dict[str, list[tuple[str, str]]]:
                       "阈值须留空或填写 0～1 的有限数字。")
         if config.model_weight:
             decision = config.decision
-            if decision.mode not in {"llm", "jev"}:
-                errors["interjection"].append(("interjection.decision.mode", "请选择 llm 或 jev。"))
+            if decision.mode not in {"llm", "astrbot_decision", "jev", "openai", "gemini", "perplexity"}:
+                errors["interjection"].append(("interjection.decision.mode", "请选择有效的判断模式。"))
             elif decision.mode == "llm" and not decision.provider_id:
                 errors["interjection"].append(("interjection.decision.provider_id", "请选择 AstrBot 判断模型提供商。"))
-            elif decision.mode == "jev":
-                check("interjection", "interjection.decision.jev_endpoint", lambda: validate_jev_endpoint(decision.jev_endpoint),
-                      "请填写兼容 TypeSafe 协议的完整 HTTPS 接口地址；HTTP 仅限本机回环地址。")
-                if not decision.jev_api_key or any(c in decision.jev_api_key for c in "\r\n"):
-                    errors["interjection"].append(("interjection.decision.jev_api_key", "请填写有效 API Key，不能含换行。"))
+            elif decision.mode in {"jev", "openai", "gemini", "perplexity"}:
+                prefix = "interjection.decision." + decision.mode
+                check("interjection", prefix + "_proxy",
+                      lambda: validate_decision_proxy(getattr(decision, decision.mode + "_proxy")),
+                      "代理请留空或填写 HTTP/HTTPS 地址，例如 http://127.0.0.1:7890；不能含凭据、路径、查询参数或片段。")
+                check("interjection", prefix + "_endpoint",
+                      lambda: validate_decision_endpoint(getattr(decision, decision.mode + "_endpoint")),
+                      "请填写完整 HTTPS 接口地址；HTTP 仅限本机回环地址。")
+                key = getattr(decision, decision.mode + "_api_key")
+                if not key or any(c in key for c in "\r\n"):
+                    errors["interjection"].append((prefix + "_api_key", "请填写有效 API Key，不能含换行。"))
+                if not getattr(decision, decision.mode + "_model"):
+                    errors["interjection"].append((prefix + "_model", "请填写模型名称。"))
+                if decision.mode == "gemini" and decision.gemini_auth not in {"x-goog-api-key", "bearer"}:
+                    errors["interjection"].append((prefix + "_auth", "请选择有效的鉴权方式。"))
             check("interjection", "interjection.decision.prompt",
                   lambda: validate_template(decision.prompt, decision=True),
                   "存在未知占位符，或引用了判断完成后才有的分数、理由。")

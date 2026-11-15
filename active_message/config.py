@@ -12,6 +12,19 @@ DEFAULT_DECISION_PROMPT = (
     "机器人人格：{persona_prompt}\n机器人上一次发言是在：{ai_last_sent_time}"
 )
 
+DEFAULT_PROACTIVE_PROMPT = (
+    "请像一个真实的聊天伙伴一样发送消息，发起新话题（网络搜索你感兴趣的领域的新闻），或继续已有话题。"
+    "可以分多条调用 send_message_to_user 来实现拟人化的分段效果。\n"
+    "你上一次发言是在：{ai_last_sent_time}。你已 {unreplied_count} 次连续发言未收到回复。"
+    "如果确信现在不适合打扰，可跳过此次主动聊天。\n近期消息：{recent_messages}"
+)
+
+
+DEFAULT_INTERJECTION_SCENE_PROMPT = (
+    "当前场景是在群聊中智能插话， 当前的群消息不一定是针对你的，"
+    "请结合上下文决定你要说什么，如果确定不说话可返回一个空格。"
+)
+
 
 def normalize_control_values(raw: Any) -> dict:
     """Keep control identifiers independent of display text; accept existing choices."""
@@ -114,6 +127,25 @@ class DecisionConfig:
     max_input_chars: int = 48000
     retry_attempts: int = 1
     retry_delay_seconds: float = 1.0
+    openai_endpoint: str = "https://api.openai.com/v1/decisions"
+    openai_api_key: str = ""
+    openai_model: str = "gpt-6-luna"
+    gemini_endpoint: str = "https://generativelanguage.googleapis.com/v1beta/decisions"
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-decision-1"
+    gemini_auth: str = "x-goog-api-key"
+    jev_proxy: str = ""
+    openai_proxy: str = ""
+    gemini_proxy: str = ""
+    perplexity_endpoint: str = "https://api.perplexity.ai/v1/decisions"
+    perplexity_api_key: str = ""
+    perplexity_model: str = "pplx-decider-v1.3"
+    perplexity_proxy: str = ""
+    decision_provider_id: str = ""
+
+    @property
+    def api_keys(self) -> tuple[str, ...]:
+        return (self.jev_api_key, self.openai_api_key, self.gemini_api_key, self.perplexity_api_key)
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,6 +204,7 @@ class PluginConfig:
     debounce_max_seconds: float = 10
     decision_max_age_seconds: float = 45
     proactive_task_prompt: str = "这是机器人自主发起的聊天机会，不是用户提出的任务。不要输出任务执行报告。"
+    interjection_scene_prompt: str = DEFAULT_INTERJECTION_SCENE_PROMPT
 
     @classmethod
     def from_raw(cls, raw: Any) -> "PluginConfig":
@@ -216,7 +249,8 @@ class PluginConfig:
         return cls(
             enabled=_bool(root.get("enabled"), False),
             interjection_enabled=_bool(interjection.get("enabled"), True),
-            threshold=max(0.0, min(1.0, _float(interjection.get("threshold"), 0.7))),
+            interjection_scene_prompt=_text(interjection.get("scene_prompt"), DEFAULT_INTERJECTION_SCENE_PROMPT),
+            threshold=max(0.0, min(1.0, _float(interjection.get("threshold"), 0.8))),
             debounce_seconds=max(0.0, _float(interjection.get("debounce_seconds"), 3.0)),
             cooldown_seconds=max(0.0, _float(interjection.get("cooldown_seconds"), 60.0)),
             max_recent_messages=_int(interjection.get("max_recent_messages"), 200, 10),
@@ -227,10 +261,11 @@ class PluginConfig:
             activity_target_messages=_int(activity.get("target_messages"), 8, 1),
             activity_freshness_seconds=_int(activity.get("freshness_seconds"), 300, 1),
             energy_window_seconds=_int(energy.get("window_seconds"), 3600, 1),
-            energy_target_messages=_int(energy.get("target_messages"), 5, 1),
+            energy_target_messages=_int(energy.get("target_messages"), 3, 1),
             decision=DecisionConfig(
                 mode=_text(decision.get("mode"), "llm").lower(),
                 provider_id=_text(decision.get("provider_id")),
+                decision_provider_id=_text(decision.get("decision_provider_id")),
                 prompt=_text(
                     decision.get("prompt"),
                     DEFAULT_DECISION_PROMPT,
@@ -242,6 +277,20 @@ class PluginConfig:
                 ),
                 jev_api_key=_text(decision.get("jev_api_key")),
                 jev_model=_text(decision.get("jev_model"), "jev-latest"),
+                openai_endpoint=_text(decision.get("openai_endpoint"), "https://api.openai.com/v1/decisions"),
+                openai_api_key=_text(decision.get("openai_api_key")),
+                openai_model=_text(decision.get("openai_model"), "gpt-6-luna"),
+                gemini_endpoint=_text(decision.get("gemini_endpoint"), "https://generativelanguage.googleapis.com/v1beta/decisions"),
+                gemini_api_key=_text(decision.get("gemini_api_key")),
+                gemini_model=_text(decision.get("gemini_model"), "gemini-decision-1"),
+                gemini_auth=_text(decision.get("gemini_auth"), "x-goog-api-key"),
+                jev_proxy=_text(decision.get("jev_proxy")),
+                openai_proxy=_text(decision.get("openai_proxy")),
+                gemini_proxy=_text(decision.get("gemini_proxy")),
+                perplexity_endpoint=_text(decision.get("perplexity_endpoint"), "https://api.perplexity.ai/v1/decisions"),
+                perplexity_api_key=_text(decision.get("perplexity_api_key")),
+                perplexity_model=_text(decision.get("perplexity_model"), "pplx-decider-v1.3"),
+                perplexity_proxy=_text(decision.get("perplexity_proxy")),
                 max_input_tokens=_int(_as_dict(root.get("context")).get("judgment_max_tokens"), 12000, 1),
                 max_input_chars=_int(_as_dict(root.get("context")).get("judgment_max_chars"), 48000, 1),
                 retry_attempts=_int(decision.get("retry_attempts"), 1),
@@ -257,9 +306,7 @@ class PluginConfig:
                 for value in proactive_prompts
                 if isinstance(value, str) and value.strip()
             )
-            or (
-                "请像一个真实的聊天伙伴一样，自然地开启一段轻松对话。不要提及定时任务、插件或内部提示；如果现在不适合打扰，就不要发送消息。当前作息：{routine_state}。",
-            ),
+            or (DEFAULT_PROACTIVE_PROMPT,),
             groups=tuple(groups),
             debounce_max_seconds=_float(interjection.get("debounce_max_seconds"), 10),
             decision_max_age_seconds=_float(interjection.get("decision_max_age_seconds"), 45),

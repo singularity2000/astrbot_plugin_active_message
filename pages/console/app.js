@@ -7,6 +7,7 @@
   const clone = value => JSON.parse(JSON.stringify(value));
   const get = (obj, path) => path.reduce((o,k) => o?.[k], obj);
   const blank = v => v == null || (typeof v === 'string' && !v.trim()) || (Array.isArray(v) && v.every(x => !String(x).trim()));
+  const decisionServices = ['jev','openai','gemini','perplexity'];
   const tabs = () => [['overview',t("pages.console.ui.s80959ffa56")],['traces',t("pages.console.ui.s596c4f198f")],['groups',t("pages.console.ui.s2cb02a6a10")],['interjection',t("pages.console.ui.s5453160ded")],['proactive',t("pages.console.ui.s5e6f228dbe")],['schedule',t("pages.console.ui.sf284e9eacb")],['context',t("pages.console.ui.s994242dcac")]];
   const state = {tab:'overview',scope:-1,dirty:false,busy:false,config:null,schema:null,effective:null,status:null,
     run:null,step:0,traceSeq:0,previewSeq:0,live:false,traceLive:false,preferences:{theme:'auto'},placeholders:[],templateFocus:null,
@@ -15,7 +16,8 @@
   const scheduleView=createScheduleStrip({state,el});
   let statusPending=null;
   let bridge, previewTimer, latestTheme=false, fieldId=0, prefsQueue=Promise.resolve();
-  const dock=window.createPlaceholderDock({catalog:()=>state.placeholders,report:notice});
+  const placeholderOrder=window.createPlaceholderOrder({catalog:()=>state.placeholders,preferences:()=>state.preferences,persist:persistPrefs});
+  const dock=window.createPlaceholderDock({order:placeholderOrder,report:notice});
   let draggedGroup=null;
   let renderedScope=null,renderRevision=0;
   const changeTracker=window.ActiveMessageChanges.createTracker();
@@ -341,7 +343,7 @@
   function defaultObject(fields) { const out={};for(const [key,meta] of Object.entries(fields))out[key]=meta.type==='object'?defaultObject(meta.items):clone(meta.default??null);return out; }
   function selectTab(tab,persist=true) {
     if(!tabs().some(t=>t[0]===tab))return;
-    state.tab=tab;state.traceSeq++;state.previewSeq++;notice('');render(false);window.scrollTo(0,0);if(['proactive','schedule'].includes(tab))refreshStatus().catch(fail);if(persist)persistPrefs({tab});
+    state.tab=tab;state.traceSeq++;state.previewSeq++;notice('');render(false);window.scrollTo({top:0,left:0,behavior:'instant'});if(!state.tour&&['proactive','schedule'].includes(tab))refreshStatus().catch(fail);if(persist)persistPrefs({tab});
   }
   function nav() {
     $('nav').replaceChildren();
@@ -371,6 +373,7 @@
     input.addEventListener('click',()=>dock.show(input,phase,label));
   }
   function inlineHint(path,hint,inherit=false) {
+    if(path.at(-1)==='scene_prompt')return hint;
     const key=path.at(-1),critical={
       enabled:t("pages.console.ui.s324bc09ab2"),
       threshold:t("pages.console.ui.s12361d30bc"),
@@ -410,7 +413,7 @@
     if(meta.hint){labelBox.append(help(meta.description||key,meta.hint,id+'-hint'));const inline=inlineHint(path,meta.hint,inherit);if(inline)labelBox.append(el('small',inline,'field-hint'));}
     const value=obj[key]??meta.default, phase=phaseFor(path);let input;
     if(phase)row.classList.add('template-field');
-    if(phase||['text','list'].includes(meta.type)||['jev_endpoint','jev_api_key'].includes(key))row.classList.add('field-wide');
+    if(phase||['text','list'].includes(meta.type))row.classList.add('field-wide');
     if(meta.type==='bool')row.classList.add('toggle-field');
     if(meta.type==='list') {
       if(!Array.isArray(obj[key]))obj[key]=[];
@@ -429,14 +432,15 @@
     } else if(meta.type==='bool') {
       input=el('input');input.type='checkbox';input.checked=Boolean(value);input.onchange=()=>changed(obj,key,input.checked,true);
       if(['enabled','interjection.enabled','proactive_chat.enabled','agenda.enabled'].includes(path.join('.'))){input.classList.add('capsule-switch');input.setAttribute('role','switch');}
-    } else if(meta.options||meta._special==='select_provider') {
-      input=el('select');const options=meta.options||['',...(state.providers||[]).map(p=>p.id)];
+    } else if(meta.options||meta._special==='select_provider'||key==='decision_provider_id') {
+      const nativeDecision=key==='decision_provider_id',providers=nativeDecision?state.decisionProviders:state.providers;
+      input=el('select');const options=meta.options||['',...(providers||[]).map(p=>p.id)];
       const optionLabels={llm:t("pages.console.ui.s1e08a151dc"),jev:t("pages.console.ui.sa64d6cfd2e")};
-      options.forEach((option,index)=>input.add(new Option(option===''?(inherit?t("pages.console.ui.s405dfd8dbe"):t("pages.console.ui.s382f4b5559")):(meta.labels?.[index]||optionLabels[option]||V(option)),option)));
+      options.forEach((option,index)=>input.add(new Option(option===''?(nativeDecision?t('pages.console.ui.astrbot_decision_default'):inherit?t("pages.console.ui.s405dfd8dbe"):t("pages.console.ui.s382f4b5559")):(meta.labels?.[index]||optionLabels[option]||V(option)),option)));
       if(value&&!options.includes(value))input.add(new Option(String(value)+t("pages.console.ui.s89a4c2d564"),value));input.value=value??'';
       input.onchange=()=>changed(obj,key,input.value,true);
     } else {
-      input=el(meta.type==='text'?'textarea':'input');input.value=value??'';if(phase)input.rows=5;
+      input=el(meta.type==='text'?'textarea':'input');input.value=value??'';if(phase||key==='scene_prompt')input.rows=5;
       if(meta.secret) {
         input.type='password';input.autocomplete='new-password';input.value=value==='__ACTIVE_MESSAGE_KEEP_SECRET__'?'':(value||'');
         input.placeholder=value==='__ACTIVE_MESSAGE_KEEP_SECRET__'?t("pages.console.ui.sa842312440"):t("pages.console.ui.sd60dbdd863");
@@ -445,6 +449,7 @@
       } else {
         if(['int','float'].includes(meta.type)){input.type='number';input.step=meta.type==='int'?'1':'any';}
         if(key==='proactive_timeout_seconds'){input.inputMode='numeric';input.placeholder=t("pages.console.ui.s187c7323e4");}
+        if(decisionServices.some(mode=>key===mode+'_proxy'))input.placeholder=t('pages.console.ui.decision_proxy_placeholder');
         if(['preview_days','agenda_preview_days'].includes(key))input.placeholder=t(key==='agenda_preview_days'?'pages.console.ui.preview_days_group_placeholder':'pages.console.ui.preview_days_placeholder');
         if(['max_items','agenda_max_items'].includes(key))input.placeholder=t(key==='agenda_max_items'?'pages.console.ui.s5fc1a82434':'pages.console.ui.s0c9b70b61e');
         input.oninput=()=>changed(obj,key,['int','float'].includes(meta.type)?(input.value===''?'':Number(input.value)):input.value);
@@ -589,15 +594,35 @@
         model.append(field('decision_mode',gs.decision_mode,group,['interjection','decision','mode'],true));
         model.append(el('p',t("pages.console.ui.s794c08e40b"),'muted'));
         appendFields(model,group.decision_overrides,gs.decision_overrides.items,['interjection','decision'],true);
-        for(const [key,meta] of Object.entries(gs.interjection_overrides.items))rules.append(field(key,meta,group.interjection_overrides,['interjection',key],true));
+        model.append(field('scene_prompt',gs.interjection_overrides.items.scene_prompt,group.interjection_overrides,['interjection','scene_prompt'],true));
+        for(const [key,meta] of Object.entries(gs.interjection_overrides.items))if(key!=='scene_prompt')rules.append(field(key,meta,group.interjection_overrides,['interjection',key],true));
         for(const key of ['weights','activity','energy']){const b=section(gs['interjection_'+key].description);appendFields(b,group['interjection_'+key],gs['interjection_'+key].items,['interjection',key],true);rules.append(b);}
       } else {
         box.append(field('enabled',state.schema.interjection.items.enabled,state.config.interjection,['interjection','enabled']));
         const metas=state.schema.interjection.items.decision.items;
-        const order=['mode','provider_id','timeout_seconds','retry_attempts','retry_delay_seconds','jev_model','jev_endpoint','jev_api_key','prompt'];
-        const keys=[...order.filter(k=>metas[k]),...Object.keys(metas).filter(k=>!order.includes(k))];
-        appendFields(model,state.config.interjection.decision,Object.fromEntries(keys.map(k=>[k,metas[k]])),['interjection','decision']);
-        appendFields(rules,state.config.interjection,Object.fromEntries(Object.entries(state.schema.interjection.items).filter(([k])=>!['enabled','decision'].includes(k))),['interjection']);
+        const decision=state.config.interjection.decision;
+        const connectionKeys=new Set(['mode','provider_id','decision_provider_id','gemini_auth',...decisionServices.flatMap(mode=>['endpoint','model','api_key','proxy'].map(key=>mode+'_'+key))]);
+        const order=['timeout_seconds','retry_attempts','retry_delay_seconds','prompt'];
+        const keys=[...order.filter(k=>metas[k]),...Object.keys(metas).filter(k=>!order.includes(k)&&!connectionKeys.has(k))];
+        appendFields(model,decision,Object.fromEntries(keys.map(k=>[k,metas[k]])),['interjection','decision']);
+        const connection=section(t('pages.console.ui.decision_connection_title'),t('pages.console.ui.decision_connection_hint'));
+        connection.id='decision-connection-settings';root.insertBefore(connection,rules);
+        connection.append(field('mode',metas.mode,decision,['interjection','decision','mode']));
+        const proxyKey=decision.mode+'_proxy';
+        if(metas[proxyKey]){
+          const proxy=field(proxyKey,metas[proxyKey],decision,['interjection','decision',proxyKey]);
+          proxy.classList.add('decision-proxy-field');connection.append(proxy);
+        }
+        if(decision.mode==='gemini')connection.append(field('gemini_auth',metas.gemini_auth,decision,['interjection','decision','gemini_auth']));
+        const selectedKeys=decision.mode==='llm'?['provider_id']:decision.mode==='astrbot_decision'?['decision_provider_id']:
+          decisionServices.includes(decision.mode)?['endpoint','model','api_key'].map(key=>decision.mode+'_'+key):[];
+        if(selectedKeys.length){
+          const fields=el('div',undefined,'settings-grid decision-connection-fields');
+          appendFields(fields,decision,Object.fromEntries(selectedKeys.map(key=>[key,metas[key]])),['interjection','decision']);
+          connection.append(fields);
+        }
+        model.append(field('scene_prompt',state.schema.interjection.items.scene_prompt,state.config.interjection,['interjection','scene_prompt']));
+        appendFields(rules,state.config.interjection,Object.fromEntries(Object.entries(state.schema.interjection.items).filter(([k])=>!['enabled','decision','scene_prompt'].includes(k))),['interjection']);
       }
       renderScore(root);
       renderPlaceholders(root,['decision']);
@@ -672,14 +697,19 @@
   const phaseLabels=()=>({decision:t("pages.console.ui.s8ddbcd1ba4"),proactive:t("pages.console.ui.s65884b86b6")});
   function renderPlaceholders(root,phases) {
     const box=section(t("pages.console.ui.s5c1c0d296a"),t("pages.console.ui.sd7a762218e"));box.id='placeholder-panel';
+    box.dataset.placeholderSurface='reference';
     const target=el('span',t("pages.console.ui.se51dc10ae9"));target.id='placeholder-target';box.querySelector('p.muted').append(document.createTextNode(' '),target);
     const search=el('input');search.type='search';search.placeholder=t("pages.console.ui.sed0d939310");search.setAttribute('aria-label',t("pages.console.ui.s12570cb22d"));const list=el('div',undefined,'placeholder-grid');
-    function draw(){list.replaceChildren();const q=search.value.trim().toLowerCase();const rows=state.placeholders.filter(p=>p.phases.some(x=>phases.includes(x))&&(!q||(p.name+p.description).toLowerCase().includes(q)));
-      for(const p of rows){const card=el('article',undefined,'placeholder-card');const heading=el('div',undefined,'placeholder-heading');heading.append(el('code',p.token),help(p.name||p.token,t("pages.console.ui.sad2bc2f682")+p.example));card.append(heading,el('p',p.description));const allowed=p.phases.filter(x=>phases.includes(x));card.append(el('small',t("pages.console.ui.s531f9f37a3")+allowed.map(x=>phaseLabels()[x]).join('；'),'allowed-phases'));
+    const toolbar=placeholderOrder.toolbar(search);
+    function draw(){toolbar.update();list.replaceChildren();const rows=placeholderOrder.rows(phases,search.value);let previous=null;
+      for(const p of rows){placeholderOrder.heading(list,p,previous);previous=p.category;
+        const card=el('article',undefined,'placeholder-card');placeholderOrder.dropTarget(card,p,search.value);
+        const heading=el('div',undefined,'placeholder-heading'),code=el('code',p.token);code.title=p.token;heading.append(code,help(p.token,p.description+'\n'+t('pages.console.ui.placeholder_example')+p.example));card.append(heading,el('p',p.description));const allowed=p.phases.filter(x=>phases.includes(x));card.append(el('small',t("pages.console.ui.s531f9f37a3")+allowed.map(x=>phaseLabels()[x]).join('；'),'allowed-phases'));
         const actions=el('div',undefined,'actions'),copy=el('button',t("pages.console.ui.s4edd1d0087")),insert=el('button',t("pages.console.ui.s022bf3283d"));copy.setAttribute('aria-label',t("pages.console.ui.sc844fa567d")+p.token);copy.onclick=()=>copyText(p.token,notice);
-        insert.dataset.insertPhases=JSON.stringify(p.phases);insert.setAttribute('aria-label',t("pages.console.ui.s1f21e94af2")+p.token);insert.disabled=true;insert.onclick=()=>{const f=state.templateFocus;if(!f||!f.input.isConnected||!p.phases.includes(f.phase))return;f.input.setRangeText(p.token,f.input.selectionStart??f.input.value.length,f.input.selectionEnd??f.input.value.length,'end');f.input.dispatchEvent(new Event('input',{bubbles:true}));f.input.focus();notice(t("pages.console.ui.s7d3408fba6")+p.token+t("pages.console.ui.s81163075af"));};actions.append(copy,insert);card.append(actions);list.append(card);}
+        insert.dataset.insertPhases=JSON.stringify(p.phases);insert.setAttribute('aria-label',t("pages.console.ui.s1f21e94af2")+p.token);insert.disabled=true;insert.onclick=()=>{const f=state.templateFocus;if(!f||!f.input.isConnected||!p.phases.includes(f.phase))return;f.input.setRangeText(p.token,f.input.selectionStart??f.input.value.length,f.input.selectionEnd??f.input.value.length,'end');f.input.dispatchEvent(new Event('input',{bubbles:true}));f.input.focus();notice(t("pages.console.ui.s7d3408fba6")+p.token+t("pages.console.ui.s81163075af"));};actions.append(copy,insert);card.append(actions);
+        if(placeholderOrder.mode()==='manual')card.append(placeholderOrder.controls(p,rows,search.value));list.append(card);}
       if(!rows.length)list.append(el('p',t("pages.console.ui.s6ad96b9189")));updatePlaceholderTarget();}
-    search.oninput=draw;box.append(search,list);root.append(box);draw();
+    search.oninput=draw;box.append(toolbar.root,list);root.append(box);placeholderOrder.watch(box,draw);draw();
   }
   function updatePlaceholderTarget(){const target=$('placeholder-target'),f=state.templateFocus;if(target)target.textContent=f?t("pages.console.ui.sebdaa723b5")+f.label+t("pages.console.ui.s56de6dca39"):t("pages.console.ui.s6d31c58e37");document.querySelectorAll('[data-insert-phases]').forEach(n=>n.disabled=!f||!f.input.isConnected||!JSON.parse(n.dataset.insertPhases).includes(f.phase));}
   function scheduleStrip() { scheduleView.render();scheduleView.renderTest(); }
@@ -710,10 +740,21 @@
       const diagnostic=window.ActiveMessageI18n.diagnostic(record?.code);
       if(diagnostic){detail.append(el('p',window.ActiveMessageI18n.runtime(diagnostic.message),'trace-explanation'));if(diagnostic.action)detail.append(el('p',window.ActiveMessageI18n.runtime(diagnostic.action)));if(diagnostic.tab){const go=el('button',t("pages.console.ui.sb256e67361"));go.onclick=()=>selectTab(diagnostic.tab);detail.append(go);}}
       if(typeof record?.explanation==='string')detail.append(el('p',ST(R(record.explanation)),'trace-explanation'));
+      const httpResponse=record?.kind==='decision_http_response';
+      if(httpResponse){
+        const box=el('section',undefined,'trace-http-response');box.append(el('h4',t('pages.console.ui.http_error_response_title')));
+        const meta=el('p','HTTP '+record.http_status+' · '+t('pages.console.ui.http_error_attempt',{attempt:record.attempt})+' · '+(record.mode||'')+' · '+(record.response_format||''),'muted');box.append(meta);
+        if(record.request_id)box.append(el('p',t('pages.console.ui.http_error_request_id')+record.request_id+(record.request_id_truncated?t('pages.console.ui.http_error_id_trimmed'):''),'trace-explanation'));
+        if(record.body_truncated)box.append(el('p',t(record.body_truncated_by_replay?'pages.console.ui.http_error_replay_trimmed':'pages.console.ui.http_error_body_trimmed',{bytes:record.body_limit_bytes}),'warning'));
+        if(record.body_read_error)box.append(el('p',t('pages.console.ui.http_error_body_interrupted',{error:record.body_read_error}),'warning'));
+        if(record.body_decoding_error)box.append(el('p',t('pages.console.ui.http_error_body_decoding'),'warning'));
+        const body=record.response_body,text=typeof body==='string'?body:JSON.stringify(body,null,2),copy=el('button',t('pages.console.ui.http_error_copy_body'));
+        copy.onclick=()=>copyText(text,notice);box.append(copy,el('pre',text.trim()?text:t(text?'pages.console.ui.http_error_blank_body':'pages.console.ui.http_error_empty_body'),'http-response-body'));detail.append(box);
+      }
       if(step.data?.score?.final!==undefined){const score=step.data.score;detail.append(el('p',t("pages.console.ui.sb448909ba9")+displayScore(Number(score.final),Number(step.data.threshold))+(step.data.triggered?' > ':' ≤ ')+t("pages.console.ui.s60d9bbe4c0")+step.data.threshold,'score-outcome'));}
       if(record?.phase_label){const d=record;detail.append(el('p',t("pages.console.ui.sc3bb2b7166")+R(d.phase_label)+t("pages.console.ui.s6261e0cb27")+d.phase_seconds+t("pages.console.ui.s88568e1855")+d.execution_seconds+t("pages.console.ui.s302e66cfea")+(d.timeout_seconds==null?t("pages.console.ui.s4a6f2fe68b"):t("pages.console.ui.s5420d3887f")+d.timeout_seconds+t("pages.console.ui.sd9ad5055c3"))));detail.append(el('p',t("pages.console.ui.s702d41b438")+d.provider_calls+t("pages.console.ui.sc1ba9be609")+d.tool_calls+t("pages.console.ui.see9a69e60d")+(d.sent?t("pages.console.ui.s0dc8a4fae5"):t("pages.console.ui.s02189d6947"))));if(d.outcome)detail.append(el('p',R(d.outcome)));}
       if(step.tone==='response'&&step.data!==undefined){const response=step.data?.response??step.data,text=typeof response==='string'?response:JSON.stringify(response,null,2);detail.append(el('pre',text,'model-response'));}
-      if(step.data!==undefined){const copy=el('button',t("pages.console.ui.see56b61e6d"));copy.onclick=()=>copyText(JSON.stringify(step.data,null,2),notice);detail.append(copy,el('pre',JSON.stringify(step.data,null,2)));}
+      if(step.data!==undefined){const copy=el('button',t("pages.console.ui.see56b61e6d"));copy.onclick=()=>copyText(JSON.stringify(step.data,null,2),notice);const data=el('pre',JSON.stringify(step.data,null,2));if(httpResponse){const technical=el('details',undefined,'http-response-details');technical.append(el('summary',t('pages.console.ui.http_error_step_details')),copy,data);detail.append(technical);}else detail.append(copy,data);}
       else detail.append(el('p',t("pages.console.ui.sd8acf088a4"),'muted'));
       detail.scrollTop=scroll.detail;
     }).catch(error=>{if(seq===state.traceSeq){delete detail.dataset.stepKey;detail.replaceChildren(el('p',error.message,'warning'));}});
@@ -723,6 +764,7 @@
     statusPending=(async()=>{
       const runId=state.run?.run_id,seq=state.traceSeq;
       state.status=await api('status',undefined,['proactive','schedule'].includes(state.tab)?{schedule_sid:scheduleView.selectedSid()}:undefined);
+      if(state.tour)return;
       if(redraw&&state.tab==='traces'&&runId&&seq===state.traceSeq){
         try{
           const run=await api('trace',undefined,{run_id:runId});
@@ -753,7 +795,7 @@
     if(state.dirty&&!await dialog({title:t("pages.console.ui.sa858e8aa9d"),message:t("pages.console.ui.s302d9d6687"),confirm:t("pages.console.ui.s6645035702"),danger:true}))return;
     busy(true);state.previewSeq++;clearTimeout(previewTimer);notice('');
     try {
-      const data=await api('bootstrap',undefined,initial?undefined:{refresh_names:true});window.ActiveMessageUI.setSessionNames(data.session_names);window.ActiveMessageI18n.load(data.translations);Object.assign(state,{config:data.config,schema:data.schema,schemaSource:clone(data.schema),revision:data.revision,providers:data.providers,placeholders:data.placeholders||[],placeholderSource:clone(data.placeholders||[]),diagnostics:data.diagnostics||{},dirty:false,effective:null});
+      const data=await api('bootstrap',undefined,initial?undefined:{refresh_names:true});window.ActiveMessageUI.setSessionNames(data.session_names);window.ActiveMessageI18n.load(data.translations);Object.assign(state,{config:data.config,schema:data.schema,schemaSource:clone(data.schema),revision:data.revision,providers:data.providers,decisionProviders:data.decision_providers||[],placeholders:data.placeholders||[],placeholderSource:clone(data.placeholders||[]),diagnostics:data.diagnostics||{},dirty:false,effective:null});
       state.saved=clone(state.config);acceptAgenda(data.agenda_data);
       if(firstLoad){Object.assign(state.preferences,data.preferences||{});state.live=state.preferences.overview_live===true;traceBrowser.restore();if(tabs().some(t=>t[0]===state.preferences.tab))state.tab=state.preferences.tab;applyTheme();}
       applyLanguage(false);
@@ -766,7 +808,7 @@
   $('save').onclick=async()=>{
     if(!state.config||state.busy||!state.dirty)return;
     let message=t("pages.console.ui.s4cdfc111e2");
-    if(state.config.interjection.decision.jev_endpoint!==state.saved.interjection.decision.jev_endpoint)message+=t("pages.console.ui.s5d2dde0a21");
+    if(decisionServices.some(mode=>state.config.interjection.decision[mode+'_endpoint']!==state.saved.interjection.decision[mode+'_endpoint']))message+=t("pages.console.ui.s5d2dde0a21");
     if(!await dialog({title:t("pages.console.ui.s6ca27c6855"),message,confirm:t("pages.console.ui.s2af288c513")}))return;
     busy(true);state.previewSeq++;clearTimeout(previewTimer);let saved=false;
     try {
@@ -777,29 +819,60 @@
   };
   async function startTour() {
     if(!state.config||state.busy||state.tour)return;
-    state.tour=true;const previous={tab:state.tab,scope:state.scope,restore:preserveView()};
+    state.tour=true;
+    const previous={tab:state.tab,scope:state.scope,restore:preserveView(),focus:document.activeElement?.id,
+      scrolls:[...$('content').querySelectorAll('[id]')].filter(n=>n.scrollTop||n.scrollLeft).map(n=>({id:n.id,top:n.scrollTop,left:n.scrollLeft}))};
+    const tourText=key=>t('pages.console.tour.'+key);
     const steps=[
-      ['overview','overview-intro',t("pages.console.ui.s996b21b3ae"),t("pages.console.ui.s3e571af057")],
-      ['groups','groups-intro',t("pages.console.ui.s62b5416c41"),t("pages.console.ui.s87c15e43af")],
-      ['interjection','judgment-settings',t("pages.console.ui.sad0aa8e5c7"),t("pages.console.ui.s1bced343f4")],
-      ['context','context-settings',t("pages.console.ui.sa0d738333b"),t("pages.console.ui.s510811323f")],
-      ['overview','global-switch',t("pages.console.ui.s85d965b80c"),t("pages.console.ui.sff7d2fcc2e")],
-      ['interjection','score-lab',t("pages.console.ui.scb72c8da7a"),t("pages.console.ui.se72b383ce2")],
-      ['schedule','schedule-preview',t("pages.console.ui.s170d090f28"),t("pages.console.ui.s7ae7badbed")],
-      ['schedule','agenda-settings',t("pages.console.ui.s3948b31514"),t("pages.console.ui.s2aea5a7d1d")],
-      ['schedule','agenda-calendar',t("pages.console.ui.s318ddcd2a7"),t("pages.console.ui.s5fda122586")],
-      ['traces','trace-intro',t("pages.console.ui.s67cac1f720"),t("pages.console.ui.s820c5d267a")]
+      ['overview','overview-intro','welcome'],
+      ['groups','groups-intro','scope'],
+      ['interjection','feature-settings','interjection'],
+      ['interjection','decision-connection-settings','model'],
+      ['interjection','score-lab','score'],
+      ['proactive','feature-settings','proactive'],
+      ['proactive','placeholder-panel','prompts'],
+      ['schedule','feature-settings','routine'],
+      ['schedule','schedule-preview','timeline'],
+      ['schedule','agenda-settings','agenda'],
+      ['schedule','agenda-now','agenda_context'],
+      ['context','context-settings','context'],
+      ['traces','trace-intro','traces'],
+      ['overview','global-switch','save'],
+      ['overview',null,'feedback']
     ];
+    let target=null;
+    document.body.classList.add('tutorial-running');
     try{
       for(let i=0;i<steps.length;){
-        const [tab,target,title,message]=steps[i];state.scope=-1;state.effective=null;selectTab(tab,false);
-        const n=$(target);n?.classList.add('tutorial-target');n?.scrollIntoView({block:'start'});
-        const next=await dialog({title:(i+1)+' / '+steps.length+'  '+title,message,confirm:i===steps.length-1?t("pages.console.ui.sdd3760c80a"):t("pages.console.ui.sea0ef2ae72"),cancel:t("pages.console.ui.s3eb4f88674"),back:t("pages.console.ui.s75ef1241c0"),backDisabled:i===0,highlight:n});
-        n?.classList.remove('tutorial-target');if(!next)break;
+        const [tab,id,key]=steps[i];state.scope=-1;state.effective=null;selectTab(tab,false);
+        target=id?$(id):null;target?.classList.add('tutorial-target');
+        const content=el('div',undefined,'tour-content'),tip=el('aside',undefined,'tour-tip');
+        for(const paragraph of tourText(key+'.body').split('\n\n'))content.append(el('p',paragraph));
+        tip.append(el('strong',tourText(key+'.tip_title')),el('p',tourText(key+'.tip')));content.append(tip);
+        if(key==='feedback'){
+          tip.classList.add('tour-feedback');
+          const actions=el('div',undefined,'tour-feedback-links'),link=el('a',tourText('feedback.open'),'tour-feedback-link');
+          link.href='https://github.com/singularity2000/astrbot_plugin_active_message/issues/new';link.target='_blank';link.rel='noopener noreferrer';
+          const copy=el('button',tourText('feedback.copy')),status=el('small',undefined,'tour-feedback-status');
+          copy.type='button';status.setAttribute('role','status');status.setAttribute('aria-live','polite');
+          copy.onclick=async()=>{if(!await copyText(link.href,message=>{status.textContent=message;}))status.textContent=tourText('feedback.copy_failed')+link.href;};
+          actions.append(link,copy);tip.append(actions,el('small',tourText('feedback.fallback')),status);
+        }
+        const last=i===steps.length-1;
+        const next=await dialog({title:tourText(key+'.title'),content,
+          confirm:tourText(last?'finish':'next'),cancel:tourText('exit'),back:tourText('back'),backDisabled:i===0,
+          highlight:target,tour:{index:i,steps:steps.map(([, ,name])=>tourText(name+'.title'))}});
+        target?.classList.remove('tutorial-target');target=null;if(!next)break;
+        if(typeof next==='object'){i=next.step;continue;}
+        if(last&&next===true)persistPrefs({tutorial_seen:true});
         i+=next==='back'?-1:1;
       }
-      persistPrefs({tutorial_seen:true});
-    } finally {state.tour=false;state.scope=previous.scope;state.effective=null;selectTab(previous.tab,false);previous.restore();}
+    } finally {
+      target?.classList.remove('tutorial-target');document.body.classList.remove('tutorial-running');
+      state.tour=false;state.scope=previous.scope;state.effective=null;selectTab(previous.tab,false);previous.restore();
+      previous.scrolls.forEach(({id,top,left})=>{const n=$(id);if(n){n.scrollTop=top;n.scrollLeft=left;}});
+      if(previous.focus)$(previous.focus)?.focus({preventScroll:true});
+    }
   }
   function applyLanguage(redraw=true){
     window.ActiveMessageI18n.setLocale(state.preferences.language||'zh-CN');
@@ -826,7 +899,7 @@
     await reload(true).catch(fail);
     setInterval(()=>{if(!state.tour&&!document.hidden&&!state.busy&&((state.live&&!state.dirty&&state.tab==='overview')||(state.traceLive&&state.tab==='traces')||['proactive','schedule'].includes(state.tab)))refreshStatus().catch(fail);},5000);
     setInterval(()=>{if(!document.hidden){if(state.tab==='schedule')scheduleView.updateClock();else if(state.tab==='proactive')scheduleView.updateActions();}},1000);
-    document.addEventListener('visibilitychange',()=>{if(!document.hidden){scheduleView.updateClock();if(['proactive','schedule'].includes(state.tab))refreshStatus().catch(fail);}});
+    document.addEventListener('visibilitychange',()=>{if(!state.tour&&!document.hidden){scheduleView.updateClock();if(['proactive','schedule'].includes(state.tab))refreshStatus().catch(fail);}});
   }
   const headerObserver=new ResizeObserver(()=>document.documentElement.style.setProperty('--header-height',window.innerWidth<=700?'0px':document.querySelector('header').getBoundingClientRect().height+'px'));
   headerObserver.observe(document.querySelector('header'));

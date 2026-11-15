@@ -5,11 +5,64 @@ from .i18n import catalog, display_text
 
 import copy
 import json
+import re
 import time
 import traceback
 from collections import OrderedDict
 from .text_context import project
 from typing import Any
+
+
+HTTP_SECRET_FIELDS = frozenset({
+    "authorization", "proxy-authorization", "api_key", "api-key", "apikey", "jev_api_key",
+    "openai_api_key", "gemini_api_key", "perplexity_api_key", "x-goog-api-key", "x-api-key", "password", "token",
+    "access_token", "refresh_token", "client_secret", "secret", "cookie", "set-cookie",
+})
+_HTTP_SECRET_PAIR = re.compile(
+    r'''(?i)(?<![\w-])(["']?(?:''' + "|".join(re.escape(key) for key in sorted(HTTP_SECRET_FIELDS, key=len, reverse=True))
+    + r''')\b["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"?|\'(?:\\.|[^\'\\])*\'?|[^\s,;}&]+)'''
+)
+_HTTP_AUTH_LINE = re.compile(r"(?im)(\b(?:proxy-authorization|authorization|set-cookie|cookie)\s*:\s*)[^\r\n]+")
+_HTTP_BEARER = re.compile(r'''(?i)\bBearer\s+[^\s"'<>,;]+''')
+
+
+def sanitize_http_response(value: Any, secrets=()) -> Any:
+    """Hide known credentials and credential fields before excerpts are shortened."""
+    from urllib.parse import quote
+
+    forms = set()
+    for secret in secrets:
+        if isinstance(secret, str) and secret:
+            forms.update((secret, json.dumps(secret, ensure_ascii=False)[1:-1],
+                          json.dumps(secret, ensure_ascii=True)[1:-1], quote(secret, safe="")))
+    ordered = sorted(forms, key=len, reverse=True)
+
+    def text(source: str) -> str:
+        # Invalid JSON Unicode escapes remain visible as escapes, not encoding failures.
+        source = source.encode("utf-8", errors="backslashreplace").decode("utf-8")
+        for secret in ordered:
+            source = source.replace(secret, "[凭据已隐藏]")
+        # A bounded read may end in the middle of a known key.
+        for secret in ordered:
+            for length in range(min(len(secret) - 1, len(source)), 5, -1):
+                if source.endswith(secret[:length]):
+                    source = source[:-length] + "[凭据已隐藏]"
+                    break
+        source = _HTTP_BEARER.sub("Bearer [凭据已隐藏]", source)
+        source = _HTTP_AUTH_LINE.sub(lambda match: match[1] + "[凭据已隐藏]", source)
+        return _HTTP_SECRET_PAIR.sub(lambda match: match[1] + '"[凭据已隐藏]"', source)
+
+    def clean(item: Any, depth: int = 0) -> Any:
+        if depth > 24:
+            return "[嵌套过深，已省略]"
+        if isinstance(item, dict):
+            return {text(str(key)): "[凭据已隐藏]" if str(key).lower() in HTTP_SECRET_FIELDS else clean(row, depth + 1)
+                    for key, row in item.items()}
+        if isinstance(item, (list, tuple)):
+            return [clean(row, depth + 1) for row in item]
+        return text(item) if isinstance(item, str) else item
+
+    return clean(value)
 
 
 class TraceStore:
@@ -86,7 +139,7 @@ class TraceStore:
             if depth > 24:
                 return "[嵌套过深，已省略]"
             if isinstance(value, dict):
-                return {str(k): "[凭据已隐藏]" if str(k).lower() in {"authorization", "api_key", "jev_api_key", "password", "token"} else clean(v, depth + 1) for k,v in value.items()}
+                return {str(k): "[凭据已隐藏]" if str(k).lower() in {"authorization", "api_key", "jev_api_key", "openai_api_key", "gemini_api_key", "perplexity_api_key", "x-goog-api-key", "password", "token"} else clean(v, depth + 1) for k,v in value.items()}
             if isinstance(value, (list, tuple)): return [clean(v, depth + 1) for v in value]
             if isinstance(value, str):
                 for secret in self.secrets:
@@ -94,13 +147,38 @@ class TraceStore:
             return value
         chunks, used = [], 0
         encoder = json.JSONEncoder(ensure_ascii=False, default=str)
-        for chunk in encoder.iterencode(project(clean(data), self.max_step_chars)):
+        safe = clean(data)
+        # Service JSON/text is not a message chain. Media heuristics would erase
+        # valid error fields such as type=image or long plain alphanumeric text.
+        projected = safe if isinstance(data, dict) and data.get("kind") == "decision_http_response" else project(safe, self.max_step_chars)
+        for chunk in encoder.iterencode(projected):
             take = self.max_step_chars + 1 - used
             chunks.append(chunk[:take])
             used += len(chunks[-1])
             if used > self.max_step_chars:
                 break
         return "".join(chunks)
+
+    def _http_response_json(self, data: dict, text: str) -> str:
+        """Keep response metadata readable when the replay's character limit trims its body."""
+        if len(text) <= self.max_step_chars:
+            return text
+        body = data.get("response_body", "")
+        body = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False, indent=2, default=str)
+        preview = {**data, "response_body": "", "body_complete": False,
+                   "body_truncated": True, "body_truncated_by_replay": True}
+        if len(self._safe_json(preview)) > self.max_step_chars:
+            return text  # Tiny limits still use the existing, explicitly shortened preview.
+        left, right = 0, min(len(body), self.max_step_chars)
+        while left < right:
+            middle = (left + right + 1) // 2
+            preview["response_body"] = body[:middle]
+            if len(self._safe_json(preview)) <= self.max_step_chars:
+                left = middle
+            else:
+                right = middle - 1
+        preview["response_body"] = body[:left]
+        return self._safe_json(preview)
 
     def add(self, run_id, label, data=None, *, raw=False, terminal=False, key=None, tone="neutral"):
         label = display_text(label)
@@ -130,6 +208,8 @@ class TraceStore:
         step = {"label":label, "at":previous["at"] if previous else time.time(), "raw":raw,
                 "tone":tone, "key":key, "updated_at":time.time()}
         text = self._safe_json(data)
+        if isinstance(data, dict) and data.get("kind") == "decision_http_response":
+            text = self._http_response_json(data, text)
         shortened = len(text) > self.max_step_chars
         safe_data = {"preview": text[:self.max_step_chars], "shortened": True, "projected_chars_at_least": len(text)} if shortened else json.loads(text)
         size = len(json.dumps(safe_data, ensure_ascii=False).encode("utf-8"))
@@ -199,12 +279,76 @@ MESSAGES = {code: row["message"] for code, row in catalog()["diagnostics"].items
 # Codes/field names remain available in the expandable technical details.
 DIAGNOSTIC_ACTIONS = {code: (row["action"], row["tab"]) for code, row in catalog()["diagnostics"].items() if row["action"]}
 REPEAT_CODES = {"COOLDOWN", "AGENT_ACTIVE", "PROVIDER_MISSING", "MODEL_TIMEOUT", "MODEL_INVALID",
-                "MODEL_ERROR", "INPUT_TOO_LARGE", "JEV_HTTP", "JEV_CONFIG", "NO_CONVERSATION", "PROACTIVE_SKIPPED",
+                "MODEL_ERROR", "INPUT_TOO_LARGE", "JEV_HTTP", "JEV_CONFIG", "DECISION_HTTP", "DECISION_CONFIG", "MODEL_REFUSAL", "NO_CONVERSATION", "PROACTIVE_SKIPPED",
                 "STATE_SAVE_FAILED", "SCHEDULER_FAILED"}
 
 
+LOG_FIELD_LABELS = {
+    "sid": "会话", "run_id": "本轮", "explanation": "说明", "reason": "原因",
+    "outcome": "本轮结果", "result": "执行结果", "sent": "已确认发送", "failed": "执行异常",
+    "trigger_type": "触发方式", "manual_test": "手动测试", "quota_counted": "本条扣除主动额度",
+    "daily_proactive_sent": "今日已用主动尝试", "proactive": "主动聊天", "code": "事件",
+    "model": "模型", "mode": "判断模式", "provider_id": "模型提供商", "threshold": "插话阈值",
+    "score": "评分明细", "triggered": "评分通过", "latency_ms": "判断耗时(ms)",
+    "elapsed_ms": "已用时间(ms)", "attempt": "已尝试次数", "attempts": "尝试次数",
+    "retry_code": "重试原因代码", "delay_seconds": "重试等待(秒)",
+    "input_chars": "输入字符数", "input_bytes": "输入字节数", "estimated_tokens": "估算token",
+    "max_chars": "字符预算", "max_tokens": "token预算", "token_count_kind": "token统计方式",
+    "budget_removed_records": "移除旧资料(条)", "shortened_records": "缩短资料(条)",
+    "history_submitted": "提交对话历史(条)", "recent_submitted": "提交群消息(条)",
+    "history_selected": "选用对话历史(条)", "history_available": "可用对话历史(条)",
+    "recent_selected": "选用群消息(条)", "recent_available": "可用群消息(条)",
+    "recent_source": "群消息来源", "source_label": "来源说明", "fallback_reasons": "备用来源原因",
+    "image_descriptions": "图片转述(条)", "image_source": "图片转述来源", "group_message_limit": "群消息上限(条)",
+    "phase": "阶段代码", "phase_label": "当前阶段", "phase_seconds": "阶段耗时(秒)",
+    "elapsed_seconds": "总耗时(秒)", "execution_seconds": "执行耗时(秒)", "timeout_seconds": "整轮上限(秒)",
+    "phase_totals_seconds": "各阶段耗时(秒)", "provider_calls": "模型调用次数", "tool_calls": "工具调用次数",
+    "tracked_tools_cleanup_completed": "工具清理完成", "cleanup_seconds": "清理耗时(秒)",
+    "pending_tools": "未退出工具数", "last_failure": "最近异常", "silence_reason": "不发言原因",
+    "call": "第几次模型调用", "call_seconds": "模型调用耗时(秒)", "requested_tools": "请求工具数",
+    "tool": "工具", "tool_call": "第几次工具调用", "hook": "处理步骤", "response_role": "响应状态",
+    "request_max_retries": "框架重试上限", "tool_timeout_seconds": "工具超时(秒)",
+    "result_is_error": "工具错误标记", "result_error_prefix": "工具返回错误文本",
+    "exception": "异常类型", "exception_type": "异常类型", "stack": "异常位置", "causes": "异常链",
+    "http_status": "HTTP状态", "upstream_code": "服务错误码", "failure_code": "失败原因代码",
+    "service_summary": "服务摘要", "request_id": "服务请求标识", "response_truncated": "错误正文已截断",
+    "request_id_truncated": "服务请求标识已截断",
+    "response_read_error": "错误正文读取异常",
+    "scope": "配置范围", "feature": "功能", "field": "设置位置", "group_index": "会话组索引",
+    "version": "版本", "global_enabled": "总开关开启", "effective_enabled": "存在启用范围",
+    "valid": "配置可运行", "enabled": "启用", "weights": "评分权重", "groups": "会话组数",
+    "message_id": "消息标识", "sender_id": "发送者", "generation": "会话状态版本", "role": "会话角色",
+    "conversation_id": "对话分支", "opportunities": "聊天机会数", "date": "日期",
+    "plugin_paused": "插件已暂停", "agenda_ready": "日程存储就绪", "suppressed_repeats": "同类事件另重复次数",
+}
+
+
+def format_log(record: dict[str, Any]) -> str:
+    """Keep every diagnostic field while presenting the result before the details."""
+    parts = ["[主动会话] " + record["message"]]
+    score = record.get("score")
+    if record["code"] == "DECISION_COMPLETED" and isinstance(score, dict) and "final" in score:
+        parts.append("最终评分=" + str(score["final"]))
+    # Metadata already shown by AstrBot is retained in the structured replay.
+    # All other fields, including unknown future fields, remain in the log text.
+    priority = ("http_status", "upstream_code", "service_summary", "request_id",
+                "outcome", "reason", "explanation", "failure_code", "threshold", "triggered", "sent",
+                "phase_label", "execution_seconds", "latency_ms", "sid", "run_id", "code")
+    keys = list(dict.fromkeys((*priority, *record)))
+    for key in keys:
+        if key not in record or key in {"message", "level"}:
+            continue
+        value = record[key]
+        if isinstance(value, bool):
+            text = "是" if value else "否"
+        else:
+            text = json.dumps(value, ensure_ascii=False, default=str, separators=(",", ":"))
+        parts.append(LOG_FIELD_LABELS.get(key, key) + "=" + text)
+    return " | ".join(parts)
+
+
 class Observability:
-    """结构化、可分级的日志；从不写请求头、消息原文或完整人设。"""
+    """结构化、可分级的日志；不写鉴权头，服务错误正文只写脱敏短摘要。"""
 
     def __init__(self, logger: Any) -> None:
         self.logger = logger
@@ -233,7 +377,7 @@ class Observability:
             self._emitted[key] = (now, 0)
             if suppressed:
                 record["suppressed_repeats"] = suppressed
-        getattr(self.logger, level)("[主动会话] %s", json.dumps(record, ensure_ascii=False, default=str))
+        getattr(self.logger, level)("%s", format_log(record))
 
     def error(self, code: str, exc: BaseException, **fields: Any) -> None:
         # Exception messages can contain full LLM payloads/API keys. Keep only

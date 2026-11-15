@@ -114,7 +114,7 @@
       requestAnimationFrame(()=>{if(viewRestores.get(root)===ticket&&root.dataset.view===view&&Math.abs(scrollY-y)<2&&Math.abs(scrollX-x)<2)restore();});
     };
   }
-  function dialog({title, message='', confirm=t("pages.console.ui.sf526c89937"), cancel=t("pages.console.ui.s4d0b4688c7"), danger=false, content=null, highlight=null, validate=null, submit=null, back=null, backDisabled=false}) {
+  function dialog({title, message='', confirm=t("pages.console.ui.sf526c89937"), cancel=t("pages.console.ui.s4d0b4688c7"), danger=false, content=null, highlight=null, tour=null, validate=null, submit=null, back=null, backDisabled=false}) {
     if(activeDialog)return Promise.resolve(false);
     activeDialog=true;document.dispatchEvent(new Event("active-message-dialog-open"));
     return new Promise(resolve=>{
@@ -122,20 +122,50 @@
       const wasInert=shell.inert; shell.inert=true;
       const layer=node('div',undefined,'modal-layer'), box=node('section',undefined,'modal');
       box.setAttribute('role','dialog');box.setAttribute('aria-modal','true');box.setAttribute('aria-labelledby','dialog-title');
-      const heading=node('h2',title);heading.id='dialog-title';box.append(heading,node('p',message));if(content)box.append(content);
-      const actions=node('div',undefined,'actions'), no=node('button',cancel), yes=node('button',confirm,danger?'danger':'primary');
-      let updateHighlight=null, highlightObserver=null;
-      if(highlight){
-        layer.classList.add('tour-layer');const spot=node('div',undefined,'tour-highlight');layer.prepend(spot);
-        updateHighlight=()=>{const r=highlight.getBoundingClientRect(),v=window.visualViewport,left=v?.offsetLeft||0,top=v?.offsetTop||0,w=v?.width||innerWidth,h=v?.height||innerHeight;
-          const headerBottom=document.querySelector('header')?.getBoundingClientRect().bottom||0;
-          const x=Math.max(left+3,Math.min(left+w-3,r.left-5)),y=Math.max(top+3,Math.min(top+h-3,Math.max(headerBottom+3,r.top-5)));
-          Object.assign(spot.style,{left:x+'px',top:y+'px',width:Math.max(0,Math.min(left+w-3,r.right+5)-x)+'px',height:Math.max(0,Math.min(top+h-3,r.bottom+5)-y)+'px'});};
-        updateHighlight();highlightObserver=new ResizeObserver(updateHighlight);highlightObserver.observe(highlight);window.addEventListener('resize',updateHighlight);window.addEventListener('scroll',updateHighlight,true);
+      let chapters=null;
+      if(tour){
+        layer.classList.add('tour-layer');
+        const progress=node('div',undefined,'tour-progress'),caption=node('span',t('pages.console.tour.progress',{current:tour.index+1,total:tour.steps.length})),meter=node('progress');
+        chapters=node('select');chapters.setAttribute('aria-label',t('pages.console.tour.jump'));
+        tour.steps.forEach((label,index)=>chapters.add(new Option((index+1)+'. '+label,String(index))));chapters.value=String(tour.index);
+        meter.max=tour.steps.length;meter.value=tour.index+1;meter.setAttribute('aria-label',t('pages.console.tour.progress_label'));
+        progress.append(caption,chapters,meter);box.append(progress);
       }
-      let done=false,pending=false;
+      const heading=node('h2',title);heading.id='dialog-title';box.append(heading);
+      const body=tour?node('div',undefined,'tour-body'):box;if(tour)box.append(body);
+      if(message)body.append(node('p',message));if(content)body.append(content);
+      const actions=node('div',undefined,'actions'), no=node('button',cancel), yes=node('button',confirm,danger?'danger':'primary');
+      let done=false,pending=false,frame=0,updateHighlight=null,highlightObserver=null;
+      if(tour||highlight){
+        layer.classList.add('tour-layer');const spot=node('div',undefined,'tour-highlight');spot.setAttribute('aria-hidden','true');layer.prepend(spot);
+        updateHighlight=(align=false)=>{
+          if(done)return;
+          const v=window.visualViewport,left=v?.offsetLeft||0,top=v?.offsetTop||0,w=v?.width||innerWidth,h=v?.height||innerHeight,margin=12,gap=12;
+          const header=document.querySelector('header'),hr=header?.getBoundingClientRect(),fixed=header&&['sticky','fixed'].includes(getComputedStyle(header).position);
+          const safeTop=fixed&&hr.top<=top+1&&hr.bottom>top&&!highlight?.closest('header')?Math.min(top+h,hr.bottom):top;
+          box.style.maxHeight=Math.min(h-2*margin,highlight?Math.max(180,h*.58):h-2*margin)+'px';
+          const br=box.getBoundingClientRect();
+          box.style.left=(highlight?Math.max(left+margin,left+w-br.width-margin):left+(w-br.width)/2)+'px';
+          box.style.top=(highlight?top+h-br.height-margin:top+(h-br.height)/2)+'px';
+          if(align&&highlight?.isConnected){
+            const r=highlight.getBoundingClientRect();window.scrollBy({top:r.top-safeTop-margin,left:0,behavior:'instant'});
+          }
+          if(!highlight?.isConnected){spot.hidden=true;delete layer.dataset.spotlight;return;}
+          const r=highlight.getBoundingClientRect(),panel=box.getBoundingClientRect();
+          const x=Math.max(left+3,r.left-5),right=Math.min(left+w-3,r.right+5),y=Math.max(safeTop+3,r.top-5);
+          // Only illuminate the visible part above an overlapping explanation card.
+          const overlaps=right>panel.left-gap&&x<panel.right+gap;
+          const bottom=Math.min(top+h-3,r.bottom+5,overlaps?panel.top-gap:top+h-3);
+          spot.hidden=right<=x||bottom<=y;
+          layer.dataset.spotlight=spot.hidden?'hidden':'visible';
+          Object.assign(spot.style,{left:x+'px',top:y+'px',width:Math.max(0,right-x)+'px',height:Math.max(0,bottom-y)+'px'});
+        };
+      }
+      const scheduleHighlight=()=>{if(!frame)frame=requestAnimationFrame(()=>{frame=0;updateHighlight?.();});};
+      const resizeHighlight=()=>{updateHighlight?.(true);};
       const failure=node('p',undefined,'warning');failure.hidden=true;failure.setAttribute('role','alert');box.append(failure);
-      const close=value=>{if(done)return;done=true;hideHelp();document.body.append(helpPopup);if(updateHighlight){highlightObserver?.disconnect();window.removeEventListener('resize',updateHighlight);window.removeEventListener('scroll',updateHighlight,true);}layer.remove();shell.inert=wasInert;activeDialog=false;if(previous?.isConnected)previous.focus?.({preventScroll:true});resolve(value);};
+      const close=value=>{if(done)return;done=true;hideHelp();document.body.append(helpPopup);if(updateHighlight){cancelAnimationFrame(frame);highlightObserver?.disconnect();window.removeEventListener('resize',resizeHighlight);window.removeEventListener('scroll',scheduleHighlight,true);window.visualViewport?.removeEventListener('resize',resizeHighlight);window.visualViewport?.removeEventListener('scroll',scheduleHighlight);}layer.remove();shell.inert=wasInert;activeDialog=false;if(previous?.isConnected)previous.focus?.({preventScroll:true});resolve(value);};
+      if(chapters)chapters.onchange=()=>close({step:Number(chapters.value)});
       no.onclick=()=>{if(!pending)close(false);};yes.onclick=async()=>{
         if(pending||validate&&validate()===false)return;
         if(!submit){close(true);return;}
@@ -147,14 +177,21 @@
       };actions.append(no);
       if(back){const previousStep=node('button',back);previousStep.disabled=backDisabled;previousStep.onclick=()=>close('back');actions.classList.add('tour-actions');actions.append(previousStep);}
       actions.append(yes);box.append(actions);layer.append(box);document.body.append(layer);
+      if(updateHighlight){
+        updateHighlight(true);highlightObserver=new ResizeObserver(scheduleHighlight);
+        if(highlight)highlightObserver.observe(highlight);highlightObserver.observe(box);
+        const header=document.querySelector('header');if(header)highlightObserver.observe(header);
+        window.addEventListener('resize',resizeHighlight);window.addEventListener('scroll',scheduleHighlight,true);
+        window.visualViewport?.addEventListener('resize',resizeHighlight);window.visualViewport?.addEventListener('scroll',scheduleHighlight);
+      }
       layer.addEventListener('keydown',event=>{
         if(event.key==='Escape'){event.preventDefault();if(!pending)close(false);}
         if(event.key==='Tab'){
-          const focusable=[...box.querySelectorAll('button,input,textarea,select,[tabindex="0"]')].filter(n=>!n.disabled);
+          const focusable=[...box.querySelectorAll('button,input,textarea,select,a[href],[tabindex="0"]')].filter(n=>!n.disabled&&n.getClientRects().length&&!n.closest('[hidden],[inert]'));
           if(event.shiftKey&&document.activeElement===focusable[0]){event.preventDefault();focusable.at(-1)?.focus();}
           else if(!event.shiftKey&&document.activeElement===focusable.at(-1)){event.preventDefault();focusable[0]?.focus();}
         }
-      });no.focus({preventScroll:true});
+      });(tour?yes:no).focus({preventScroll:true});
     });
   }
   async function copyText(text, report) {
