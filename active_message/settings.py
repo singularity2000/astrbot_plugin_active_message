@@ -236,6 +236,11 @@ class Settings:
             mode = item.get("decision_mode", "inherit")
             if mode != "inherit":
                 merged["interjection"]["decision"]["mode"] = mode
+            review = merged["interjection"]["decision"]["review"]
+            overlay(review, {key: value for key, value in item.get("review_overrides", {}).items()
+                             if value != "inherit"},
+                    self.schema["interjection"]["items"]["decision"]["items"]["review"]["items"])
+            review["enable"] = feature_enabled(item.get("review_mode"), review["enable"])
             inter_on = feature_enabled(group.interjection_mode, self.config.interjection_enabled)
             pro_on = feature_enabled(group.proactive_mode, self.config.proactive_enabled)
             # The plugin master switch is global and cannot be overridden by a group.
@@ -253,6 +258,8 @@ class Settings:
                 if value != "inherit":
                     merged["agenda"][key] = value
             entry = self._entry(merged, {e["id"]: "本组" for e in local_events if isinstance(e["id"], str)})
+            if item.get("review_mode", "inherit") not in {"inherit", "enabled", "disabled"}:
+                entry.errors["interjection"].append(("review_mode", "请选择跟随全局、开启或关闭。"))
             if item.get("agenda_mode") not in {"inherit", "enabled", "disabled"}:
                 entry.errors["agenda"].append(("agenda_mode", "请选择跟随全局、开启或关闭。"))
             if len(local_events) > 100:
@@ -370,6 +377,17 @@ def validate_config(config, raw=None) -> dict[str, list[tuple[str, str]]]:
                       "阈值须留空或填写 0～1 的有限数字。")
         if config.model_weight:
             decision = config.decision
+            if decision.review.enabled:
+                review = decision.review
+                prefix = "interjection.decision.review."
+                if not review.provider_id:
+                    errors["interjection"].append((prefix + "provider_id", "请选择多模态聊天复核模型提供商。"))
+                for key, choices in (("image_mode", {"off", "missing_description", "always"}),
+                                     ("on_failure", {"skip", "fallback_primary"})):
+                    if getattr(review, key) not in choices:
+                        errors["interjection"].append((prefix + key, "请选择有效的复核选项。"))
+                check("interjection", prefix + "prompt",
+                      lambda: validate_template(review.prompt, decision=True), "复核提示词含未知或判断完成后才可用的占位符。")
             if decision.mode not in {"llm", "astrbot_decision", "jev", "openai", "gemini", "perplexity"}:
                 errors["interjection"].append(("interjection.decision.mode", "请选择有效的判断模式。"))
             elif decision.mode == "llm" and not decision.provider_id:
@@ -407,6 +425,11 @@ def validate_config(config, raw=None) -> dict[str, list[tuple[str, str]]]:
                 ("energy.target_messages", 1, None, True),
                 ("weights.model", None, None, False), ("weights.activity", None, None, False), ("weights.energy", None, None, False)]]
             if config.model_weight:
+                if config.decision.review.enabled:
+                    rules += [("interjection", "interjection.decision.review." + key, low, high, integer)
+                              for key, low, high, integer in [("gray_margin", 0, 0.5, False),
+                                  ("timeout_seconds", 1, None, True), ("max_images", 1, 10, True),
+                                  ("max_image_mb", 0.5, 20, False)]]
                 rules += [("interjection", "interjection.decision.timeout_seconds", 1, None, True),
                           ("interjection", "runtime.judgment_concurrency", 1, None, True),
                           ("interjection", "interjection.decision.retry_attempts", 0, 5, True),

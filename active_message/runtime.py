@@ -90,6 +90,9 @@ class RuntimeStore:
         state.judging = False
         if not preserve_batch:
             state.batch_started_at = None
+            state.batch_images.clear()
+            state.batch_image_counts.clear()
+            state.batch_captions.clear()
         if state.pending_task is not None and not state.pending_task.done():
             state.pending_task.cancel()
         state.pending_task = None

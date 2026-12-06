@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -95,9 +96,13 @@ async def native_group_snapshot(context: Any, sid: str, limit: int) -> tuple[lis
     manager = getattr(instance, "group_chat_context", None)
     records = getattr(manager, "raw_records", None)
     lock_getter = getattr(manager, "_get_lock", None)
-    if not isinstance(records, dict) or not callable(lock_getter):
+    if not isinstance(records, Mapping) and not callable(getattr(records, "get", None)):
         return [], "unavailable"
-    async with lock_getter(sid):
+    if callable(lock_getter):
+        async with lock_getter(sid):
+            snapshot = [row for row in records.get(sid, ()) if isinstance(row, str) and row.strip()]
+    else:
+        # No await: the current event loop cannot mutate this queue mid-copy.
         snapshot = [row for row in records.get(sid, ()) if isinstance(row, str) and row.strip()]
     return snapshot[-limit:], "native_pending_group_context"
 

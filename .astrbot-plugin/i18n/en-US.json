@@ -183,6 +183,53 @@
         "perplexity_proxy": {
           "description": "Perplexity Decisions proxy (optional address)",
           "hint": "Leave blank for a direct connection. Example: http://127.0.0.1:7890. Applies only to this mode for interjection judgments; each mode saves its own address. Does not affect chat replies. The address is reached from AstrBot; in Docker, 127.0.0.1 means the container. Supports HTTP/HTTPS proxy URLs without credentials, paths, query parameters or fragments."
+        },
+        "review": {
+          "description": "Gray-zone / image second-pass review (experimental)",
+          "enable": {
+            "description": "Enable second-pass review (experimental)",
+            "hint": "Off by default. Gray-zone OR image policy can trigger review. Model weight 0 disables review."
+          },
+          "provider_id": {
+            "description": "Review model provider",
+            "hint": "Choose an AstrBot multimodal chat provider. Required when review is enabled and model weight is nonzero."
+          },
+          "gray_margin": {
+            "description": "Gray-zone margin",
+            "hint": "0–0.5 around the threshold, inclusive. 0 disables only the gray-zone trigger."
+          },
+          "image_mode": {
+            "description": "Image trigger policy",
+            "labels": [
+              "Off",
+              "Only when current image descriptions are missing",
+              "Whenever this batch has images"
+            ]
+          },
+          "prompt": {
+            "description": "Review prompt",
+            "hint": "Accepts the same judgment placeholders as the primary prompt, excluding post-decision values."
+          },
+          "timeout_seconds": {
+            "description": "Review timeout (seconds)",
+            "hint": "At least 1 second. Queueing, media resolution and requests share the overall decision lifetime."
+          },
+          "max_images": {
+            "description": "Maximum images per batch",
+            "hint": "1–10 ordinary images. Images inside quoted messages are excluded."
+          },
+          "max_image_mb": {
+            "description": "Maximum size per image (MB)",
+            "hint": "0.5–20 MB. Oversized images are skipped; only counts and safe reasons enter replay."
+          },
+          "on_failure": {
+            "description": "On review failure / timeout",
+            "labels": [
+              "Skip this interjection",
+              "Use the primary result"
+            ],
+            "hint": "Fallback is explicitly labeled in replay: Review failed; using the primary result."
+          }
         }
       },
       "debounce_max_seconds": {
@@ -322,7 +369,7 @@
           },
           "decision_mode": {
             "description": "Judgment mode",
-            "hint": "Inherit the global mode or choose one for this group. Configure each service connection under global Judgment model settings.",
+            "hint": "Inherit the global mode or choose one for this group. Configure each service connection under global Model connection settings.",
             "labels": [
               "Follow global",
               "LLM (AstrBot)",
@@ -488,6 +535,43 @@
           },
           "group_name": {
             "description": "Group name"
+          },
+          "review_mode": {
+            "description": "Gray-zone / image second-pass review",
+            "labels": [
+              "Inherit global",
+              "Enabled",
+              "Disabled"
+            ]
+          },
+          "review_overrides": {
+            "description": "Second-pass review overrides",
+            "gray_margin": {
+              "description": "Gray-zone margin",
+              "hint": "Blank inherits global. 0 is an explicit override; range 0–0.5."
+            },
+            "image_mode": {
+              "description": "Image trigger policy",
+              "labels": [
+                "Inherit global",
+                "Off",
+                "Only when current image descriptions are missing",
+                "Whenever this batch has images"
+              ]
+            },
+            "prompt": {
+              "description": "Review prompt",
+              "hint": "Blank inherits global. Accepts the same judgment placeholders as the primary prompt."
+            },
+            "on_failure": {
+              "description": "On review failure / timeout",
+              "labels": [
+                "Inherit global",
+                "Skip this interjection",
+                "Use the primary result"
+              ],
+              "hint": "Leave blank or inherit global. Fallback is explicitly labeled in replay: Review failed; using the primary result."
+            }
           }
         }
       }
@@ -1010,7 +1094,7 @@
         "see9147262f": "Set the judgment rules and instructions here. Configure connections in the global Model connection section. Replies use the original session model, persona and tools.",
         "s3eec3e8a28": "Scoring and waiting",
         "s7f8305a520": "Weights control each factor. The final score must exceed the threshold, with no active cooldown or pause, before an interjection is attempted.",
-        "s794c08e40b": "Configure service, endpoint, key, timeout and retries in Global settings. Groups may choose a judgment mode and override prompts.",
+        "s794c08e40b": "Choose a mode for this group; connections are shared from global Model connection settings. Timeouts and retries follow global Judgment rules. Set this group's prompts under Judgment rules below.",
         "sbdcfcf89c0": "How to join the conversation",
         "s1d17a5dcc2": "Instructions for the bot's interjection. One prompt variant is selected randomly each time.",
         "s82ced76822": "Daily routine",
@@ -1229,6 +1313,21 @@
         "schedule_choose_session": "Choose a session first.",
         "schedule_reallocation_saved": "Resampled {count} opportunities.",
         "decision_connection_title": "Model connection",
+        "replay_score_title": "Interjection score for this run",
+        "replay_score_final": "Final score",
+        "replay_score_threshold": "Threshold",
+        "replay_score_pass": "Score passed",
+        "replay_score_fail": "Not passed",
+        "replay_score_factor": "Factor",
+        "replay_score_raw": "Raw",
+        "replay_score_weight": "Weight",
+        "replay_score_effective": "Effective",
+        "replay_score_contribution": "Contribution",
+        "replay_score_contribution_short": "Contrib.",
+        "replay_score_model": "Model judgment",
+        "replay_score_activity": "Group activity",
+        "replay_score_energy": "Bot energy",
+        "replay_score_note": "For negative weights, effective = 1 − raw. Contribution = |weight| × effective ÷ total absolute weight. Table values show up to 6 significant digits; hover for full precision. Later steps confirm whether a message was sent after the score passed.",
         "decision_connection_hint": "Only the selected mode is shown. Switching modes keeps your entries. Session groups share these connections.",
         "decision_proxy_placeholder": "e.g. http://127.0.0.1:7890 ; Blank = direct",
         "http_error_response_title": "Error response from the service",
@@ -1243,7 +1342,25 @@
         "http_error_step_details": "Complete step data",
         "http_error_id_trimmed": " (ID too long; truncated)",
         "http_error_body_decoding": "The body contains undecodable bytes; replacement characters are shown.",
-        "astrbot_decision_default": "Follow AstrBot's current decision model"
+        "astrbot_decision_default": "Follow AstrBot's current decision model",
+        "review_title": "Gray-zone / image review (experimental)",
+        "review_hint": "Off by default. Ask a multimodal chat model for a second opinion near the threshold or when a message needs image review. Turning it off keeps your inputs; groups can enable it independently.",
+        "review_group_hint": "The multimodal chat model, timeout, and image limits use the global second-pass review settings. Enable or disable review and adjust rules for this group here.",
+        "review_inactive": "Review is currently off. Your rules are kept and take effect when review is enabled again.",
+        "review_zero_weight": "Model weight is 0, so neither the initial model check nor review will run. Adjust model weight in Scoring and waiting.",
+        "review_provider_missing": "Choose a multimodal chat model in global Gray-zone / image review first. If global review is off, enable it, select the model, then turn it off again. This group can still enable review independently.",
+        "review_ready": "A review model is selected. Review runs when a gray-zone or image rule matches; other interjection checks still apply.",
+        "review_global_jump": "Open global review settings",
+        "replay_review_title": "Second-pass review",
+        "replay_review_gray_zone": "Gray zone",
+        "replay_review_missing_image_description": "Missing image description",
+        "replay_review_image_attached": "Image attached",
+        "replay_review_primary": "Initial model {model} / total {final}",
+        "replay_review_result": "Review model {score}",
+        "replay_review_images": "Images {submitted} / {candidate}",
+        "replay_review_skipped": "{count} skipped",
+        "replay_review_fallback": "Review failed ({error}); using the initial result",
+        "replay_review_unknown_error": "reason not recorded"
       },
       "runtime": {
         "s274d480aa7": "Recent group messages may overlap native history or group context. They are reference data.",
@@ -1625,7 +1742,7 @@
         "s1d7daf26ca": "Interjection execution failed.",
         "s95a334ae19": "Check the judgment service. If timeouts recur, adjust its request timeout.",
         "s913e3118b5": "Check that the model returns JSON with a valid score.",
-        "s7bc542f1ff": "Select an available judgment provider.",
+        "s7bc542f1ff": "Select an available model provider under global Model connection settings.",
         "sb9feb6096f": "Check the selected model service, connection and quota.",
         "s0e52f03ce8": "Check Jev endpoint, key, balance and HTTP status.",
         "s8222646969": "Enter a compatible Jev endpoint and key.",
@@ -2041,6 +2158,12 @@
           "copy": "Copy feedback link",
           "fallback": "If the link does not open, copy it into your browser's address bar. For a bug report, include the plugin version, what you wanted to do, and what happened.",
           "copy_failed": "Copy this address manually: "
+        },
+        "review": {
+          "title": "A second look at gray zones and images",
+          "body": "Second-pass review is experimental and off by default. When the initial score is near the threshold, or a meme or screenshot needs a closer look, a multimodal chat model can reconsider whether to join.\n\nEnable it and choose a review model, then adjust gray-zone and image triggers. Groups can switch review and override rules independently while sharing the global model, timeout, and image limits.",
+          "tip_title": "Enable it when needed",
+          "tip": "Get the initial check working first. Review adds a model request. Choose whether failures skip the interjection or use the initial result; decision replay shows what happened."
         }
       },
       "static": {
@@ -2395,7 +2518,7 @@
     },
     "PROVIDER_MISSING": {
       "message": "Judgment model missing or unavailable. No interjection; check the selected provider.",
-      "action": "Select an available judgment provider.",
+      "action": "Select an available model provider under global Model connection settings.",
       "tab": "interjection"
     },
     "MODEL_TIMEOUT": {
@@ -2697,6 +2820,51 @@
       "message": "Interjection image preparation failed. This image was skipped; processing continues.",
       "action": "",
       "tab": null
+    },
+    "REVIEW_TRIGGERED": {
+      "message": "Primary judgment completed; starting second-pass review.",
+      "action": "Adjust gray-zone and image triggers in global Gray-zone / image review.",
+      "tab": "interjection"
+    },
+    "REVIEW_FALLBACK": {
+      "message": "Review failed; using the primary result.",
+      "action": "Check the model and timeout in global Gray-zone / image review. This run used the initial result.",
+      "tab": "interjection"
+    },
+    "REVIEW_FAILED": {
+      "message": "Second-pass review failed; skipping this interjection.",
+      "action": "Check the model, timeout, and failure policy in global Gray-zone / image review.",
+      "tab": "interjection"
+    },
+    "REVIEW_IMAGE_SKIPPED": {
+      "message": "Review image skipped due to count, size or resolution failure.",
+      "action": "Check image count and size limits in global Gray-zone / image review, and whether the images are accessible.",
+      "tab": "interjection"
+    },
+    "REVIEW_PROVIDER_MISSING": {
+      "message": "Review provider is missing or unavailable.",
+      "action": "Choose an available multimodal chat model in global Gray-zone / image review. If off, enable it to select a model, then turn it off again; groups can enable review independently.",
+      "tab": "interjection"
+    },
+    "REVIEW_TIMEOUT": {
+      "message": "Second-pass review timed out.",
+      "action": "Check the model connection in global Gray-zone / image review; adjust the review timeout or submit fewer images.",
+      "tab": "interjection"
+    },
+    "REVIEW_IMAGES_UNAVAILABLE": {
+      "message": "No images in this batch could be submitted for review.",
+      "action": "Check image accessibility and the per-image size limit in global Gray-zone / image review.",
+      "tab": "interjection"
+    },
+    "REVIEW_MODEL_ERROR": {
+      "message": "Review model request failed.",
+      "action": "Check the model in global Gray-zone / image review, then verify its connection and vision support in AstrBot.",
+      "tab": "interjection"
+    },
+    "REVIEW_MODEL_INVALID": {
+      "message": "Review model returned an invalid response.",
+      "action": "Check the model and prompt in global Gray-zone / image review; confirm the model supports structured decision output.",
+      "tab": "interjection"
     }
   },
   "tools": {

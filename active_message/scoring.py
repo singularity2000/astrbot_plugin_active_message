@@ -1,9 +1,14 @@
 from __future__ import annotations
-
 import math
 from typing import Iterable
 
 from .models import ScoreBreakdown
+
+
+def in_gray_zone(score: float, threshold: float, margin: float) -> bool:
+    """The review band is closed; zero explicitly disables this trigger."""
+    return (margin > 0
+            and max(0.0, threshold - margin) - 1e-12 <= score <= min(1.0, threshold + margin) + 1e-12)
 
 
 def clamp01(value: float) -> float:

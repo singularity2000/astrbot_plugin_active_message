@@ -6,11 +6,16 @@ from .i18n import catalog
 import json
 import asyncio
 import copy
+import inspect
 import time
 from contextlib import aclosing
 from typing import Any
 from astrbot.api import FunctionTool
-from .native import confirmed_current_session_send, session_allows_plugin, tool_response_text
+from .native import (
+    _optional_framework_module, confirmed_current_session_send, ensure_session_conversation,
+    event_allowed_plugins, platform_for_sid, session_agent_config, session_allows_plugin,
+    session_llm_enabled, tool_response_text,
+)
 from .prompts import render_template
 from .diagnostics import exception_details
 
@@ -82,19 +87,35 @@ class SkipProactiveChatTool(FunctionTool):
         return json.dumps({"status": "silence_requested", "reason": progress.silence_reason}, ensure_ascii=False)
 
 
+def _load_legacy_proactive_apis() -> tuple | None:
+    main = _optional_framework_module("astrbot.core.astr_main_agent")
+    if main is None:
+        return None
+    events = _optional_framework_module("astrbot.core.cron.events")
+    tools = _optional_framework_module("astrbot.core.tools.message_tools")
+    if events is None or tools is None:
+        return None
+    return main.MainAgentBuildConfig, main.build_main_agent, events.CronMessageEvent, tools.SendMessageToUserTool
+
+
+def _load_v430_proactive_apis() -> tuple:
+    from astrbot.core.astr_agent_runtime.main_agent.builder import build_main_agent
+    from astrbot.core.astr_agent_runtime.main_agent.config import MainAgentBuildConfig
+    from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
+    from astrbot.core.astr_agent_runtime.tools.message_tools import SendMessageToUserTool
+
+    return MainAgentBuildConfig, build_main_agent, AgentWakeupEvent, SendMessageToUserTool
+
+
 async def run_proactive_agent(plugin: Any, sid: str, meta: dict[str, Any]) -> None:
     # Follow CronJobManager._woke_main_agent for request construction, tools
     # and execution. Only delivered messages belong in chat history.
     from astrbot.core.agent.tool import ToolSet
-    from astrbot.core.astr_main_agent import MainAgentBuildConfig, _get_session_conv, build_main_agent
     from astrbot.core.config.agent_runner import resolve_context_compression_config
-    from astrbot.core.cron.events import CronMessageEvent
     from astrbot.core.log import log_context
     from astrbot.core.platform.astr_message_event import event_context
     from astrbot.core.platform.message_session import MessageSession
     from astrbot.core.provider.entities import ProviderRequest
-    from astrbot.core.star.session_llm_manager import SessionServiceManager
-    from astrbot.core.tools.message_tools import SendMessageToUserTool
     from astrbot.core.utils.config_number import coerce_int_config
     from astrbot.core.utils.active_event_registry import active_event_registry
     from astrbot.core.utils.session_lock import session_lock_manager
@@ -103,22 +124,33 @@ async def run_proactive_agent(plugin: Any, sid: str, meta: dict[str, Any]) -> No
     config = plugin._config_for(sid)
     progress: RunProgress = meta["progress"]
     context = plugin.context
+    apis = _load_legacy_proactive_apis()
+    legacy = apis is not None
+    MainAgentBuildConfig, build_main_agent, WakeupEvent, SendMessageToUserTool = apis or _load_v430_proactive_apis()
     session = MessageSession.from_str(sid)
     manual_test = bool(meta.get("manual_test"))
     name = "主动聊天 · 手动测试" if manual_test else "主动聊天"
-    event = CronMessageEvent(
-        context=context, session=session, message=name,
-        extras={"_active_message_meta": meta}, message_type=session.message_type,
-    )
+    if legacy:
+        event = WakeupEvent(
+            context=context, session=session, message=name,
+            extras={"_active_message_meta": meta}, message_type=session.message_type,
+        )
+    else:
+        platform = platform_for_sid(context, sid)
+        if platform is None:
+            raise RuntimeError("主动聊天的目标平台不存在：" + session.platform_id)
+        # The rendered note is filled below after reading this conversation.
+        event = WakeupEvent(context=context, session=session, platform_meta=platform.meta(),
+                            prompt=name, source="plugin", source_id=plugin.PLUGIN_ID, role="member")
+        event.set_extra("_active_message_meta", meta)
     event.role = "member"
     runner = None
     with (log_context(event.get_platform_id(), event.get_platform_name()),
           event_context(event), trace_execution(event.trace)):
         progress.enter("session_lock")
         cfg = context.get_config(umo=sid)
-        selected = cfg.get("plugin_set", ["*"])
-        event.plugins_name = None if selected == ["*"] else selected
         async with session_lock_manager.acquire_lock(sid):
+            event.plugins_name = event_allowed_plugins(context, sid)
             progress.enter("checks")
             if not manual_test and meta.get("scheduled_date", plugin._now(sid).date().isoformat()) != plugin._now(sid).date().isoformat():
                 progress.result = "skipped"
@@ -132,23 +164,24 @@ async def run_proactive_agent(plugin: Any, sid: str, meta: dict[str, Any]) -> No
                 plugin.observer.log("debug", "PROACTIVE_SKIPPED", sid=sid, run_id=meta["run_id"],
                                     explanation=block_reason or "主框架未允许本会话使用插件或 LLM。")
                 return
-            if not await SessionServiceManager.should_process_llm_request(event):
+            if not await session_llm_enabled(context, sid):
                 progress.result = "skipped"
                 progress.outcome = "跳过：会话 LLM 已关闭"
                 plugin.observer.log("info", "SESSION_LLM_DISABLED", sid=sid, run_id=meta["run_id"])
                 return
             cfg = context.get_config(umo=sid)
-            if cfg.get("agent_runner", {}).get("runner_type", "local") != "local":
+            agent_cfg = session_agent_config(context, sid)
+            if not agent_cfg.is_builtin:
                 progress.result = "skipped"
                 progress.outcome = "跳过：不支持的 Agent 类型"
                 plugin.observer.log("warning", "PROACTIVE_RUNNER_UNSUPPORTED", sid=sid, run_id=meta["run_id"])
                 return
             settings = cfg.get("provider_settings", {}) or {}
-            runner_settings = cfg.get("agent_runner", {}).get("config", {})
+            runner_settings = agent_cfg.runner_config
             persona_settings = runner_settings.get("persona", {})
             misc = runner_settings.get("misc", {})
             model = runner_settings.get("model", {})
-            build_cfg = MainAgentBuildConfig(
+            build_kwargs = dict(
                 tool_call_timeout=misc.get("tool_call_timeout", 120),
                 fallback_provider_ids=model.get("fallback_provider_ids", []),
                 **resolve_context_compression_config(runner_settings.get("compression", {})),
@@ -159,10 +192,24 @@ async def run_proactive_agent(plugin: Any, sid: str, meta: dict[str, Any]) -> No
                 sandbox_cfg=settings.get("sandbox", {}),
                 provider_settings=settings,
             )
+            if legacy:
+                build_cfg = MainAgentBuildConfig(**build_kwargs)
+            else:
+                from_config = getattr(MainAgentBuildConfig, "from_config", None)
+                if callable(from_config):
+                    build_cfg = from_config(copy.deepcopy(cfg))
+                else:
+                    build_cfg = MainAgentBuildConfig(**build_kwargs)
+                build_cfg.streaming_response = False
+                build_cfg.call_request_hook = False
+                build_cfg.enable_message_delivery = False
+                build_cfg.provider_settings = copy.deepcopy(build_cfg.provider_settings)
+                build_cfg.provider_settings["plugin_set"] = list(cfg.get("plugin_set", ["*"]))
+                build_cfg.provider_settings["disabled_plugins"] = list(cfg.get("disabled_plugins", []))
             max_steps = coerce_int_config(misc.get("max_steps", 128), default=128, min_value=1,
-                                         field_name="agent_runner.config.misc.max_steps")
+                                         field_name=agent_cfg.max_steps_field)
             progress.enter("conversation")
-            conversation = await _get_session_conv(event, context)
+            conversation = await ensure_session_conversation(context, sid, session.platform_id)
             progress.enter("context")
             values = await plugin._values(event, conversation, "主动聊天")
             values.update(model_score="不适用", score="不适用", decision_reason="手动测试主动聊天" if manual_test else "定时主动聊天")
@@ -188,16 +235,26 @@ async def run_proactive_agent(plugin: Any, sid: str, meta: dict[str, Any]) -> No
                 prompt=PROACTIVE_USER_PROMPT.format(cron_job=json.dumps(cron_meta, ensure_ascii=False)),
             )
             request.func_tool = ToolSet()
-            request.func_tool.add_tool(context.get_llm_tool_manager().get_builtin_tool(SendMessageToUserTool))
+            request.func_tool.add_tool(context.get_llm_tool_manager().get_builtin_tool(SendMessageToUserTool)
+                                       if legacy else SendMessageToUserTool())
             progress.enter("build", tool_timeout_seconds=build_cfg.tool_call_timeout,
                            request_max_retries=build_cfg.request_max_retries)
-            result = await build_main_agent(event=event, plugin_context=context, config=build_cfg, req=request, apply_reset=False)
+            runtime = None
+            if legacy:
+                result = await build_main_agent(event=event, plugin_context=context, config=build_cfg, req=request, apply_reset=False)
+            else:
+                runtime = getattr(getattr(context, "agent", None), "_runtimes", {}).get("astrbot")
+                if runtime is None and cfg.get("subagents", {}).get("enabled", False):
+                    plugin.observer.log("warning", "PROACTIVE_RUNTIME_UNAVAILABLE", sid=sid, run_id=meta["run_id"],
+                                        explanation="已启用子代理，但框架没有提供 astrbot runtime。")
+                result = await build_main_agent(event=event, plugin_context=context, config=build_cfg, req=request, runtime=runtime)
             if result is None:
                 progress.outcome = "失败：原生 Agent 构建未完成"
                 plugin.observer.log("warning", "PROACTIVE_AGENT_BUILD_FAILED", sid=sid, run_id=meta["run_id"])
                 raise NativeAgentError("PROACTIVE_AGENT_BUILD_FAILED")
             runner = result.agent_runner
-            reset = result.reset_coro
+            reset = getattr(result, "reset_coro", None)
+            stop_callback = runner.request_stop
             try:
                 # build_main_agent may supply the native tool again. Replace
                 # only this request's schema before reset (including skills-like).
@@ -207,6 +264,33 @@ async def run_proactive_agent(plugin: Any, sid: str, meta: dict[str, Any]) -> No
                     if (sender := tools.get_tool("send_message_to_user")) is not None:
                         result.provider_request.func_tool.add_tool(completion_send_tool(sender))
                     result.provider_request.func_tool.add_tool(SkipProactiveChatTool(progress))
+                if not legacy:
+                    # v4.30 builds an initialized runner; replace all references
+                    # and discard lazily cached schemas before its first step.
+                    runner.req.func_tool = result.provider_request.func_tool
+                    if hasattr(runner.run_context, "tools"):
+                        runner.run_context.tools = result.provider_request.func_tool
+                    for attr in ("_light_tool_set", "_tool_schema_param_set"):
+                        if hasattr(runner, attr):
+                            setattr(runner, attr, None)
+                    agent_context = runner.run_context.context
+                    if (runtime is not None and getattr(conversation, "cid", None)
+                            and hasattr(agent_context, "agent_session") and agent_context.agent_session is None):
+                        from astrbot.core.agent.runtime import AgentSessionRef
+                        agent_context.agent_session = AgentSessionRef("astrbot", conversation.cid)
+                    # Keep only confirmed deliveries in this run's history. Do
+                    # not remove MainAgentHooks: runtime and plugin hooks still run.
+                    for attr in ("_conversation_event_sink", "_pending_assistant_event"):
+                        if hasattr(runner, attr):
+                            setattr(runner, attr, None)
+                    manager_config = getattr(runner, "request_context_manager_config", None)
+                    if manager_config is not None and hasattr(manager_config, "request_event_emitter"):
+                        manager_config.request_event_emitter = None
+                    compressor = getattr(getattr(runner, "request_context_manager", None), "compressor", None)
+                    if compressor is not None and hasattr(compressor, "request_event_emitter"):
+                        compressor.request_event_emitter = None
+                    if hasattr(getattr(runner, "agent_hooks", None), "_context_observer"):
+                        runner.agent_hooks._context_observer = None
                 meta["history_conversation_id"] = getattr(result.provider_request.conversation, "cid", None)
                 plugin._capture(meta["run_id"], "主动聊天请求（非最终网络报文）", {
                     "system_prompt": result.provider_request.system_prompt,
@@ -220,12 +304,13 @@ async def run_proactive_agent(plugin: Any, sid: str, meta: dict[str, Any]) -> No
                     await reset
                     reset = None
                 observe_runner(runner, progress, plugin=plugin)
-                active_event_registry.register_agent_stop_callback(event, runner.request_stop)
+                active_event_registry.register_agent_stop_callback(event, stop_callback)
                 plugin.runtime.get(sid).agent_active = True
                 plugin.observer.log("debug", "AGENT_STARTED", sid=sid, run_id=meta["run_id"], role="member", trigger_type="主动聊天")
                 progress.enter("agent")
-                async for _ in runner.step_until_done(max_steps):
-                    pass
+                async with aclosing(runner.step_until_done(max_steps)) as steps:
+                    async for _ in steps:
+                        pass
                 if runner.was_aborted():
                     raise asyncio.CancelledError
                 if getattr(getattr(runner, "state", None), "name", "") == "ERROR":
@@ -244,8 +329,21 @@ async def run_proactive_agent(plugin: Any, sid: str, meta: dict[str, Any]) -> No
                 progress.completed = True
                 progress.result = "completed"
             finally:
-                active_event_registry.unregister_agent_stop_callback(event)
+                unregister = active_event_registry.unregister_agent_stop_callback
+                if len(inspect.signature(unregister).parameters) == 1:
+                    unregister(event)
+                else:
+                    unregister(event, stop_callback)
                 try:
+                    if legacy and not progress.done_called and isinstance(runner.agent_hooks, _ObservedHooks):
+                        # Old runners notify only on successful/explicit-stop
+                        # completion. Match v4.30's single exit hook on errors
+                        # and task cancellation too, without re-running a hook.
+                        runner.stats.end_time = time.time()
+                        try:
+                            await runner.agent_hooks.on_agent_done(runner.run_context, runner.final_llm_resp)
+                        finally:
+                            runner._resolve_unconsumed_follow_ups()
                     if reset is not None:
                         reset.close()
                     if runner is not None and getattr(runner, "state", None) is not None and not runner.done():
@@ -544,24 +642,26 @@ class _ObservedExecutor(_Delegate):
 
 
 class _ObservedHooks(_Delegate):
-    async def _call(self, name: str, *args: Any) -> None:
-        self.progress.check_deadline()
-        self.progress.enter("agent_hooks", hook=name)
+    async def _call(self, name: str, *args: Any, cleanup: bool = False) -> None:
+        if not cleanup:
+            self.progress.check_deadline()
+            self.progress.enter("agent_hooks", hook=name)
         try:
             await getattr(self.original, name)(*args)
         except Exception as exc:
             self.progress.batch_failed = True
             self.progress.failure("PROACTIVE_HOOK_FAILED", exc, hook=name)
             raise
-        self.progress.check_deadline()
-        self.progress.enter("agent")
+        if not cleanup:
+            self.progress.check_deadline()
+            self.progress.enter("agent")
 
     async def on_agent_begin(self, *args: Any) -> None:
         await self._call("on_agent_begin", *args)
 
     async def on_agent_done(self, *args: Any) -> None:
         self.progress.done_called = True
-        await self._call("on_agent_done", *args)
+        await self._call("on_agent_done", *args, cleanup=True)
 
     async def on_tool_start(self, *args: Any) -> None:
         await self._call("on_tool_start", *args)
@@ -629,6 +729,9 @@ class _CompletionStep:
         event.set_extra("_active_message_finished_without_send" if silence else "_active_message_finished_on_send", True)
         runner.final_llm_resp = LLMResponse(role="assistant", completion_text="")
         runner._transition_state(AgentState.DONE)
+        if hasattr(runner, "_finish_run"):
+            await runner._finish_run()
+            return
         runner.stats.end_time = time.time()
         try:
             await runner.agent_hooks.on_agent_done(runner.run_context, runner.final_llm_resp)

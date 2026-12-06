@@ -11,7 +11,7 @@
     const keys=Object.keys(a).filter(k=>!internal(k)),other=Object.keys(b).filter(k=>!internal(k));
     return keys.length===other.length&&keys.every(k=>Object.hasOwn(b,k)&&equal(a[k],b[k]));
   }
-  const groupSections=()=>({interjection_mode:t("pages.console.ui.s5453160ded"),threshold_override:t("pages.console.ui.s5453160ded"),decision_mode:t("pages.console.ui.s5453160ded"),interjection_overrides:t("pages.console.ui.s5453160ded"),decision_overrides:t("pages.console.ui.s5453160ded"),interjection_weights:t("pages.console.ui.s5453160ded"),interjection_activity:t("pages.console.ui.s5453160ded"),interjection_energy:t("pages.console.ui.s5453160ded"),cooldown_override:t("pages.console.ui.s2cb02a6a10"),proactive_mode:t("pages.console.ui.s5e6f228dbe"),routine_overrides:t("pages.console.ui.sf284e9eacb"),context_overrides:t("pages.console.ui.s994242dcac"),agenda_mode:t("pages.console.ui.sf284e9eacb"),agenda_exclusions:t("pages.console.ui.sf284e9eacb"),agenda_preview_days:t("pages.console.ui.sf284e9eacb"),agenda_max_items:t("pages.console.ui.sf284e9eacb")});
+  const groupSections=()=>({review_mode:t('pages.console.ui.review_title'),review_overrides:t('pages.console.ui.review_title'),interjection_mode:t("pages.console.ui.s5453160ded"),threshold_override:t("pages.console.ui.s5453160ded"),decision_mode:t("pages.console.ui.s5453160ded"),interjection_overrides:t("pages.console.ui.s5453160ded"),decision_overrides:t("pages.console.ui.s5453160ded"),interjection_weights:t("pages.console.ui.s5453160ded"),interjection_activity:t("pages.console.ui.s5453160ded"),interjection_energy:t("pages.console.ui.s5453160ded"),cooldown_override:t("pages.console.ui.s2cb02a6a10"),proactive_mode:t("pages.console.ui.s5e6f228dbe"),routine_overrides:t("pages.console.ui.sf284e9eacb"),context_overrides:t("pages.console.ui.s994242dcac"),agenda_mode:t("pages.console.ui.sf284e9eacb"),agenda_exclusions:t("pages.console.ui.sf284e9eacb"),agenda_preview_days:t("pages.console.ui.sf284e9eacb"),agenda_max_items:t("pages.console.ui.sf284e9eacb")});
   const globalSections=()=>({routine:t("pages.console.ui.sf284e9eacb"),enabled:t("pages.console.ui.s80959ffa56"),interjection:t("pages.console.ui.s5453160ded"),activation_prompts:t("pages.console.ui.s5453160ded"),context:t("pages.console.ui.s994242dcac"),diagnostics:t("pages.console.ui.s994242dcac"),runtime:t("pages.console.ui.s994242dcac")});
   function createTracker(){
     let baseline=null,groupIds=new WeakMap(),baseGroups=[],baseByKey=new Map(),serial=0;
@@ -46,7 +46,11 @@
           for(const key of keys){
             if(internal(key)||equal(before?.[key],after?.[key]))continue;
             const meta=fields?.[key]||{},label=meta.description||key;
-            if(meta.type==='object'&&object(before?.[key])&&object(after?.[key]))walk(before[key],after[key],meta.items,[...parts,label]);
+            if(meta.type==='object'&&object(before?.[key])&&object(after?.[key])){
+              // Review has its own section beside the initial judgment rules.
+              const parent=key==='review'&&parts.at(-1)===schema.interjection?.items?.decision?.description?parts.slice(0,-1):parts;
+              walk(before[key],after[key],meta.items,[...parent,label]);
+            }
             else add([...parts,label]);
           }
         }

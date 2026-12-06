@@ -6,6 +6,7 @@ import json
 import math
 import re
 import time
+from dataclasses import replace
 from collections.abc import Mapping
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
@@ -274,6 +275,47 @@ class DecisionClient:
         if self._http is not None:
             await self._http.close()
             self._http = None
+
+    async def decide_llm_review(self, config: DecisionConfig, provider_id: str, values: dict,
+                                *, image_paths=(), timeout_seconds: float) -> DecisionResult:
+        """Isolated multimodal judgment; media never enters captures or tool context."""
+        from .review import safe_review_text
+
+        config = replace(config, mode="llm", provider_id=provider_id)
+        if not provider_id:
+            raise DecisionError("REVIEW_PROVIDER_MISSING: select a review provider")
+        provider = self.context.get_provider_by_id(provider_id)
+        if provider is None or not callable(getattr(provider, "text_chat", None)):
+            raise DecisionError("REVIEW_PROVIDER_MISSING: review provider unavailable")
+        instructions, state, _ = prepare_request(config, values)
+        started = time.monotonic()
+        try:
+            async with asyncio.timeout(timeout_seconds):
+                for attempt in range(config.retry_attempts + 1):
+                    try:
+                        response = await provider.text_chat(prompt=state, system_prompt=instructions,
+                                                            image_urls=list(image_paths), contexts=[], func_tool=None)
+                    except TimeoutError:
+                        raise
+                    except Exception as exc:
+                        status = getattr(exc, "status_code", None)
+                        retryable = status in {429, 500, 502, 503, 504, 529} or isinstance(exc, ConnectionError)
+                        if not retryable or attempt >= config.retry_attempts:
+                            raise DecisionError("REVIEW_MODEL_ERROR: review request failed") from None
+                        await asyncio.sleep(config.retry_delay_seconds * (2 ** attempt))
+                        continue
+                    if getattr(response, "role", "assistant") != "assistant":
+                        raise DecisionError("REVIEW_MODEL_INVALID: non-assistant response")
+                    text = getattr(response, "completion_text", None)
+                    if not isinstance(text, str):
+                        raise DecisionError("REVIEW_MODEL_INVALID: non-text response")
+                    score, reason = parse_llm_score(text)
+                    model = provider.get_model() if callable(getattr(provider, "get_model", None)) else provider_id
+                    return DecisionResult(score, safe_review_text(reason, config.api_keys), "llm_review",
+                                          safe_review_text(str(model), config.api_keys, 256),
+                                          (time.monotonic() - started) * 1000)
+        except TimeoutError:
+            raise DecisionError("REVIEW_TIMEOUT: review request timed out") from None
 
     async def decide(self, config: DecisionConfig, values: dict) -> DecisionResult:
         started = time.monotonic()

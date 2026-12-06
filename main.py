@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 # 本文件的插件版本只改这里；对外发布时请同步 metadata.yaml 的 version。
-PLUGIN_VERSION = "1.9.0"
+PLUGIN_VERSION = "1.10.0"
 
 import asyncio
 import copy
@@ -11,6 +11,8 @@ import random
 import time
 import uuid
 from collections.abc import AsyncGenerator
+from contextlib import nullcontext
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -37,10 +39,14 @@ from .active_message.models import DecisionResult, MessageObservation
 from .active_message.native import (
     confirmed_current_session_send,
     current_conversation, platform_for_sid, resolve_persona,
-    session_allows_plugin, tool_response_text,
+    session_agent_config, session_allows_plugin, session_llm_enabled, tool_response_text,
 )
 from .active_message.prompts import make_values
 from .active_message.runtime import RuntimeStore
+from .active_message.review import (
+    caption_status, collect_batch, current_caption, extract_images,
+    resolve_images, review_reasons, safe_review_text,
+)
 from .active_message.storage import JsonStateFile
 from .active_message.schedule import (
     DeadlineAlarm, PROACTIVE_SCHEDULE_VERSION, choose_proactive_schedule,
@@ -79,6 +85,7 @@ class ActiveMessagePlugin(Star):
         self._persist_lock = asyncio.Lock()
         self._tick_lock = asyncio.Lock()
         self._model_slots = asyncio.Semaphore(self.plugin_config.judgment_concurrency)
+        self._review_slots = asyncio.Semaphore(max(1, min(self.plugin_config.judgment_concurrency, 2)))
         self._proactive_slots = asyncio.Semaphore(self.plugin_config.proactive_concurrency)
         self._alarm = DeadlineAlarm(self._tick, self._next_delay,
                                     lambda exc: self.observer.error("SCHEDULER_FAILED", exc))
@@ -374,6 +381,7 @@ class ActiveMessagePlugin(Star):
                 self.scopes = self.settings.scopes
                 self._scope_error = bool(self.settings.scope_error)
                 self._model_slots = asyncio.Semaphore(self.plugin_config.judgment_concurrency)
+                self._review_slots = asyncio.Semaphore(max(1, min(self.plugin_config.judgment_concurrency, 2)))
                 self._proactive_slots = asyncio.Semaphore(self.plugin_config.proactive_concurrency)
                 self.traces = TraceStore(self.settings.raw.get("diagnostics"), self.plugin_config.decision.api_keys)
                 links_ready = True
@@ -491,13 +499,20 @@ class ActiveMessagePlugin(Star):
             self._alarm.wake()
         self.ensure_scheduler(sid)
         message_id = str(getattr(event.message_obj, "message_id", "") or f"event-{id(event)}")
+        review_images = (extract_images(event) if cfg.interjection_enabled and cfg.decision.review.enabled
+                         and cfg.model_weight != 0 and not state.judging
+                         and event.get_message_type() == MessageType.GROUP_MESSAGE and self._eligible(event) else ())
         added = self.runtime.incoming(sid, MessageObservation(
             time.time(), message_id, event.get_sender_id(), event.get_sender_name(),
             text_only(event.get_message_outline() or event.get_message_str(), cfg.message_max_chars),
+            # Inline image bytes only live in the bounded current batch, never history.
+            images=tuple(ref for ref in review_images if not ref.startswith(("base64://", "data:"))),
         ), cfg, context_limit=group_history_limit(self.context, sid))
         if not added:
             event.set_extra("_active_message_duplicate", True)
             return
+        if review_images:
+            collect_batch(state, message_id, review_images, cfg.decision.review.max_images)
         run_id = uuid.uuid4().hex
         event.set_extra("_active_message_run_id", run_id)
         self.traces.begin(run_id, sid, "收到消息")
@@ -546,6 +561,10 @@ class ActiveMessagePlugin(Star):
         state = self.runtime.sessions.get(sid)
         if state is None:
             return
+        if cfg.decision.review.enabled and cfg.model_weight != 0 and not state.judging:
+            message_id = str(getattr(event.message_obj, "message_id", "") or f"event-{id(event)}")
+            if message_id in state.batch_image_counts:
+                state.batch_captions[message_id] = await current_caption(self.context, event)
         if state.judging and state.pending_task is not None and not state.pending_task.done():
             self.traces.finish(event.get_extra("_active_message_run_id"), "已记入上下文；已有判断进行中")
             return
@@ -579,6 +598,10 @@ class ActiveMessagePlugin(Star):
                 state.pending_task = None
                 state.judging = False
                 state.batch_started_at = None
+                if cfg.decision.review.enabled and cfg.model_weight != 0:
+                    state.batch_images.clear()
+                    state.batch_image_counts.clear()
+                    state.batch_captions.clear()
             run_id = event.get_extra("_active_message_run_id")
             run = self.traces.describe(run_id)
             if run and run["result"] == "running":
@@ -607,19 +630,39 @@ class ActiveMessagePlugin(Star):
                 self.traces.finish(run_id, agenda_reason)
                 return None
             state.judging = True  # Ordinary new messages no longer cancel this request.
+            review_enabled = cfg.decision.review.enabled and cfg.model_weight != 0
+            batch_images, batch_counts, batch_captions = (), {}, {}
+            if review_enabled:
+                batch_images = tuple(state.batch_images) or extract_images(event)
+                batch_counts = dict(state.batch_image_counts)
+                batch_captions = dict(state.batch_captions)
+                state.batch_images.clear()
+                state.batch_image_counts.clear()
+                state.batch_captions.clear()
             snapshot_at = time.monotonic()
-            conversation = await current_conversation(self.context, sid)
+            try:
+                async with (asyncio.timeout(cfg.decision_max_age_seconds) if review_enabled else nullcontext()):
+                    conversation = await current_conversation(self.context, sid)
+            except TimeoutError:
+                if not review_enabled:
+                    raise
+                self.observer.log("warning", "MODEL_TIMEOUT", sid=sid, run_id=run_id)
+                self.traces.finish(run_id, "读取会话已超过整轮有效期", result="failed", error=True)
+                return None
             if conversation is None:
                 self._warn_once("NO_CONVERSATION", sid)
                 self.observer.log("debug", "NO_CONVERSATION", sid=sid, run_id=run_id)
                 self.traces.finish(run_id, "缺少原生对话分支")
                 return None
             try:
-                values = await self._values(event, conversation, "智能插话")
+                async with (asyncio.timeout(max(0, cfg.decision_max_age_seconds - (time.monotonic() - snapshot_at)))
+                            if review_enabled else nullcontext()):
+                    values = await self._values(event, conversation, "智能插话")
                 decision = DecisionResult(0, "模型权重为零，未调用", "disabled")
                 if cfg.model_weight != 0:
                     queued_at = time.monotonic()
-                    async with self._model_slots:
+                    age_left = cfg.decision_max_age_seconds - (time.monotonic() - snapshot_at)
+                    async with (asyncio.timeout(max(0, age_left)) if review_enabled else nullcontext()), self._model_slots:
                         self.traces.add(run_id, "取得判断额度", {"queue_ms": round((time.monotonic() - queued_at) * 1000, 1)})
                         if generation != state.generation or time.monotonic() - snapshot_at > cfg.decision_max_age_seconds:
                             self.traces.finish(run_id, "排队后快照已过期")
@@ -627,7 +670,11 @@ class ActiveMessagePlugin(Star):
                         if self._agenda_block(sid, "interjection"):
                             self.traces.finish(run_id, "排队期间进入暂停插话日程")
                             return None
-                        decision = await self.decision_client.decide(cfg.decision, values)
+                        primary_cfg = cfg.decision
+                        if review_enabled:
+                            age_left = cfg.decision_max_age_seconds - (time.monotonic() - snapshot_at)
+                            primary_cfg = replace(primary_cfg, timeout_seconds=min(primary_cfg.timeout_seconds, max(0, age_left)))
+                        decision = await self.decision_client.decide(primary_cfg, values)
             except ContextUnavailable as exc:
                 self._warn_once(str(exc), sid)
                 self.traces.add(run_id, "上下文不可用", {"code":str(exc)})
@@ -636,6 +683,12 @@ class ActiveMessagePlugin(Star):
             except DecisionError as exc:
                 self.observer.log("warning", exc.code, sid=sid, run_id=run_id, **exc.details)
                 self.traces.finish(run_id, "判断未成功：" + exc.code, result="failed", error=True)
+                return None
+            except TimeoutError:
+                if not review_enabled:
+                    raise
+                self.observer.log("warning", "MODEL_TIMEOUT", sid=sid, run_id=run_id)
+                self.traces.finish(run_id, "初筛已超过整轮有效期", result="failed", error=True)
                 return None
             current = await current_conversation(self.context, sid)
             stale = (current is None or getattr(current, "cid", None) != getattr(conversation, "cid", None)
@@ -655,9 +708,25 @@ class ActiveMessagePlugin(Star):
                 energy_score=float(values["energy_score"]), model_weight=cfg.model_weight,
                 activity_weight=cfg.activity_weight, energy_weight=cfg.energy_weight)
             threshold = cfg.threshold
+            review_meta = None
+            if review_enabled:
+                caption = caption_status(cfg, self.context.get_config(umo=sid), batch_counts, batch_captions)
+                reasons = review_reasons(cfg, score.final_score, threshold, batch_images, caption)
+                self.traces.add(run_id, "二次复核触发检查", {"triggered": bool(reasons), "reasons": reasons,
+                                "caption_status": caption, "image_mode": cfg.decision.review.image_mode,
+                                "images_candidate": len(batch_images)})
+                if reasons:
+                    reviewed = await self._review_result(event, cfg, state, generation, conversation,
+                                                         snapshot_at, values, decision, score, batch_images, reasons, caption)
+                    if reviewed is None:
+                        return None
+                    decision, score, review_meta = reviewed
+                    if not await self._review_snapshot_valid(event, state, generation, conversation, snapshot_at, cfg, run_id):
+                        return None
             self.observer.log("debug", "DECISION_COMPLETED", sid=sid, run_id=run_id, model=decision.model,
                               score=score.as_dict(), threshold=threshold, latency_ms=round(decision.latency_ms, 1),
-                              triggered=exceeds_threshold(score.final_score, threshold))
+                              triggered=exceeds_threshold(score.final_score, threshold),
+                              **({"review": review_meta} if review_meta is not None else {}))
             if not exceeds_threshold(score.final_score, threshold):
                 self.traces.finish(run_id, "未超过插话阈值")
                 return None
@@ -677,6 +746,9 @@ class ActiveMessagePlugin(Star):
                         image_urls.append(await component.convert_to_file_path())
                     except Exception as exc:
                         self.observer.error("INTERJECTION_IMAGE_FAILED", exc, sid=sid, run_id=run_id)
+            if review_enabled and not await self._review_snapshot_valid(
+                    event, state, generation, conversation, snapshot_at, cfg, run_id):
+                return None
             event.set_extra(META_KEY, {"plugin":PLUGIN_ID, "run_id":run_id, "trigger_type":"智能插话"})
             request = event.request_llm(prompt=event.message_str, session_id=event.session_id,
                                         image_urls=image_urls, conversation=current)
@@ -774,12 +846,25 @@ class ActiveMessagePlugin(Star):
                     "explanation": meta["progress"].silence_reason,
                 }, tone="decision")
             else:
-                self._capture(meta["run_id"], "Agent 最终响应", {"role":getattr(response,"role",None), "text":getattr(response,"completion_text","")}, tone="response")
+                final_response = {"role": getattr(response, "role", None), "text": getattr(response, "completion_text", "")}
+                end_reason = getattr(run_context, "run_end_reason", None)
+                run_error = getattr(run_context, "run_error", None)
+                if end_reason is not None:
+                    final_response["end_reason"] = end_reason
+                if run_error is not None:
+                    final_response["run_error"] = run_error
+                self._capture(meta["run_id"], "Agent 最终响应", final_response, tone="response")
             self.observer.log("debug", "AGENT_DONE", sid=sid, run_id=meta["run_id"],
                               trigger_type=meta["trigger_type"], role=event.role, response_role=getattr(response, "role", None))
             if meta.get("trigger_type") == "智能插话":
                 sent = bool(event.get_extra("_active_message_sent", False))
-                failed = getattr(response, "role", None) == "err"
+                end_reason = getattr(run_context, "run_end_reason", None)
+                failed = (getattr(response, "role", None) == "err"
+                          or end_reason in {"error", "cancelled"}
+                          or (response is None
+                              and not event.get_extra("_active_message_finished_on_send", False)
+                              and not event.get_extra("_active_message_finished_without_send", False)
+                              and end_reason not in {None, "completed"}))
                 status = ("已发送，后续原生 Agent 最终失败" if sent else MESSAGES["INTERJECTION_FAILED"]) if failed else "已发送" if sent else "正常完成，未发送"
                 self.traces.finish(meta["run_id"], status,
                                    result="sent" if sent else "failed" if failed else "quiet", sent=sent, error=failed)
@@ -854,6 +939,75 @@ class ActiveMessagePlugin(Star):
                               trigger_type=meta.get("trigger_type", "普通回复"), manual_test=bool(meta.get("manual_test")),
                               quota_counted=count_turn)
             await self._persist_state()
+
+    async def _review_snapshot_valid(self, event, state, generation, conversation, snapshot_at, cfg, run_id) -> bool:
+        sid = event.unified_msg_origin
+        try:
+            remaining = cfg.decision_max_age_seconds - (time.monotonic() - snapshot_at)
+            async with asyncio.timeout(max(0, remaining)):
+                current = await current_conversation(self.context, sid)
+        except TimeoutError:
+            current = None
+        invalid = (current is None or getattr(current, "cid", None) != getattr(conversation, "cid", None)
+                   or time.monotonic() - snapshot_at > cfg.decision_max_age_seconds
+                   or generation != state.generation or not self._available() or event.is_stopped()
+                   or state.agent_active or self._cooling(state, sid) or self._agenda_block(sid, "interjection"))
+        if invalid:
+            self.observer.log("debug", "DECISION_STALE", sid=sid, run_id=run_id)
+            self.traces.finish(run_id, "复核期间会话状态变化或快照过期，旧判断已作废")
+        return not invalid
+
+    async def _review_result(self, event, cfg, state, generation, conversation, snapshot_at, values,
+                             primary_decision, primary_score, refs, reasons, caption):
+        """Only replace the model factor; never reserve sending resources here."""
+        sid, run_id = event.unified_msg_origin, values.get("_run_id")
+        review = cfg.decision.review
+        meta = {"triggered": True, "reasons": reasons,
+                "primary_model_score": primary_decision.score, "primary_final_score": primary_score.final_score,
+                "primary_model": safe_review_text(primary_decision.model, cfg.decision.api_keys, 256),
+                "review_model": safe_review_text(review.provider_id, cfg.decision.api_keys, 256),
+                "images_candidate": len(refs), "images_submitted": 0, "images_skipped": 0,
+                "fallback_used": False}
+        self.observer.log("debug", "REVIEW_TRIGGERED", sid=sid, run_id=run_id, **meta, caption_status=caption)
+        self.traces.add(run_id, "一阶段初筛完成，进入二次复核", {**meta, "caption_status": caption})
+        started = time.monotonic()
+        try:
+            remaining = cfg.decision_max_age_seconds - (time.monotonic() - snapshot_at)
+            async with asyncio.timeout(max(0, remaining)), self._review_slots:
+                if not await self._review_snapshot_valid(event, state, generation, conversation, snapshot_at, cfg, run_id):
+                    return None
+                def skipped(reason):
+                    self.observer.log("debug", "REVIEW_IMAGE_SKIPPED", sid=sid, run_id=run_id, reason=reason)
+                async with resolve_images(refs, review, meta, skipped) as paths:
+                    self.traces.add(run_id, "复核图片处理统计", {key: meta[key] for key in
+                                    ("images_candidate", "images_submitted", "images_skipped")})
+                    if not await self._review_snapshot_valid(event, state, generation, conversation, snapshot_at, cfg, run_id):
+                        return None
+                    if any(reason in reasons for reason in ("missing_image_description", "image_attached")) and not paths:
+                        raise DecisionError("REVIEW_IMAGES_UNAVAILABLE: no usable images")
+                    remaining = cfg.decision_max_age_seconds - (time.monotonic() - snapshot_at)
+                    decision = await self.decision_client.decide_llm_review(
+                        replace(cfg.decision, prompt=review.prompt), review.provider_id, values,
+                        image_paths=paths, timeout_seconds=min(review.timeout_seconds, max(0, remaining)))
+        except (DecisionError, TimeoutError) as exc:
+            meta["review_latency_ms"] = round((time.monotonic() - started) * 1000, 1)
+            meta["images_skipped"] = meta["images_candidate"] - meta["images_submitted"]
+            code = exc.code if isinstance(exc, DecisionError) else "REVIEW_TIMEOUT"
+            if review.on_failure != "fallback_primary":
+                self.observer.log("warning", "REVIEW_FAILED", sid=sid, run_id=run_id, reason=code)
+                self.traces.finish(run_id, "二次复核失败：" + code, result="failed", error=True)
+                return None
+            meta.update(fallback_used=True, fallback_error=code)
+            self.observer.log("warning", "REVIEW_FALLBACK", sid=sid, run_id=run_id, **meta)
+            self.traces.add(run_id, "复核失败，沿用初筛结果", meta, tone="warning")
+            return primary_decision, primary_score, meta
+        meta.update(review_model=safe_review_text(decision.model, cfg.decision.api_keys, 256), review_model_score=decision.score,
+                    review_reason=safe_review_text(decision.reason, cfg.decision.api_keys),
+                    review_latency_ms=round((time.monotonic() - started) * 1000, 1))
+        score = build_score_breakdown(model_score=decision.score, activity_score=primary_score.activity_score,
+                                     energy_score=primary_score.energy_score, model_weight=cfg.model_weight,
+                                     activity_weight=cfg.activity_weight, energy_weight=cfg.energy_weight)
+        return decision, score, meta
 
     async def _values(self, event: AstrMessageEvent, conversation: Any, trigger_type: str) -> dict[str, Any]:
         sid = event.unified_msg_origin
@@ -1012,19 +1166,17 @@ class ActiveMessagePlugin(Star):
         reason = self._proactive_block_reason(sid, manual_test=True)
         if reason:
             return reason
-        if self.context.get_config(umo=sid).get("agent_runner", {}).get("runner_type", "local") != "local":
-            return "不支持的 Agent 类型，请使用框架内置的 local 聊天助手。"
+        if not session_agent_config(self.context, sid).is_builtin:
+            return "不支持的 Agent 类型，请使用框架内置聊天助手（旧版 local / 新版 astrbot）。"
         return ""
 
     async def trigger_proactive(self, sid: str) -> dict[str, str]:
         """Caller holds _settings_lock. Reserve atomically with the automatic scheduler."""
-        from astrbot.core.star.session_llm_manager import SessionServiceManager
-
         async with self._tick_lock:
             reason = self.proactive_test_block_reason(sid)
             if reason:
                 raise ValueError(reason)
-            if not await SessionServiceManager.is_llm_enabled_for_session(sid):
+            if not await session_llm_enabled(self.context, sid):
                 raise ValueError("本会话 LLM 已关闭。")
             # A native conversation may have started while reading session permissions.
             reason = self.proactive_test_block_reason(sid)
@@ -1377,6 +1529,7 @@ class ActiveMessagePlugin(Star):
             self._interjection_valid = candidate.global_entry.valid("interjection")
             self._proactive_valid = candidate.global_entry.valid("proactive")
             self._model_slots = asyncio.Semaphore(self.plugin_config.judgment_concurrency)
+            self._review_slots = asyncio.Semaphore(max(1, min(self.plugin_config.judgment_concurrency, 2)))
             self._proactive_slots = asyncio.Semaphore(self.plugin_config.proactive_concurrency)
             self.traces = TraceStore(candidate.raw.get("diagnostics"), self.plugin_config.decision.api_keys)
             self._warned.clear()

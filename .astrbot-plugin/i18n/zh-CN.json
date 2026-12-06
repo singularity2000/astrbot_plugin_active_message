@@ -183,6 +183,53 @@
         "perplexity_proxy": {
           "description": "Perplexity Decisions 是否使用代理（地址）",
           "hint": "留空代表直连；填写 HTTP 代理地址后仅用于 Perplexity Decisions 模式的插话判断，例如 http://127.0.0.1:7890。各专用判断模式分别保存，不影响最终聊天回复。地址从 AstrBot 所在环境访问；Docker 中 127.0.0.1 指容器本身。仅支持 http:// 或 https://，不填写用户名密码、路径、查询参数或片段。"
+        },
+        "review": {
+          "description": "灰区 / 带图二次复核（实验性）",
+          "enable": {
+            "description": "启用灰区 / 带图二次复核（实验性）",
+            "hint": "默认关闭。开启后，灰区或带图策略任一命中即可调用复核模型；模型权重为 0 时不执行。"
+          },
+          "provider_id": {
+            "description": "复核模型提供商",
+            "hint": "选择已在 AstrBot 配置好的多模态聊天模型；开启复核且模型权重不为 0 时必选。"
+          },
+          "gray_margin": {
+            "description": "灰区范围",
+            "hint": "0～0.5。围绕阈值上下浮动，包含边界。0 关闭灰区触发，仍可按带图策略复核。"
+          },
+          "image_mode": {
+            "description": "带图触发方式",
+            "labels": [
+              "关闭",
+              "仅缺少当前图可用描述时",
+              "只要本批带图就复核"
+            ]
+          },
+          "prompt": {
+            "description": "复核提示词",
+            "hint": "支持与初筛相同的判断占位符；不支持判断完成后才有的分数与理由。"
+          },
+          "timeout_seconds": {
+            "description": "复核请求超时（秒）",
+            "hint": "至少 1 秒；排队、取图与模型请求仍受整轮判断有效期限制。"
+          },
+          "max_images": {
+            "description": "单批最多附带图片张数",
+            "hint": "1～10 张；仅取普通图片，不取引用消息里的图片。"
+          },
+          "max_image_mb": {
+            "description": "单张图片大小上限（MB）",
+            "hint": "0.5～20 MB；超过上限跳过该图，在回放记录数量和原因。"
+          },
+          "on_failure": {
+            "description": "复核失败 / 超时处理",
+            "labels": [
+              "跳过本次插话",
+              "回退沿用初筛结果"
+            ],
+            "hint": "沿用初筛时，回放会明确标出“复核失败，沿用初筛结果”。"
+          }
         }
       },
       "debounce_max_seconds": {
@@ -322,7 +369,7 @@
           },
           "decision_mode": {
             "description": "判断模式",
-            "hint": "跟随全局，或为本组选用判断模式。各模式的连接信息都在全局“判断模型”中配置。",
+            "hint": "跟随全局，或为本组选用判断模式。各模式的连接信息都在全局“模型连接”中配置。",
             "labels": [
               "跟随全局",
               "LLM（AstrBot）",
@@ -488,6 +535,43 @@
           },
           "group_name": {
             "description": "组名称"
+          },
+          "review_mode": {
+            "description": "灰区 / 带图二次复核",
+            "labels": [
+              "跟随全局",
+              "开启",
+              "关闭"
+            ]
+          },
+          "review_overrides": {
+            "description": "二次复核参数覆盖",
+            "gray_margin": {
+              "description": "灰区范围",
+              "hint": "留空继承全局；0 是有效覆盖值，范围 0～0.5。"
+            },
+            "image_mode": {
+              "description": "带图触发方式",
+              "labels": [
+                "跟随全局",
+                "关闭",
+                "仅缺少当前图可用描述时",
+                "只要本批带图就复核"
+              ]
+            },
+            "prompt": {
+              "description": "复核提示词",
+              "hint": "留空继承全局。支持与初筛相同的判断占位符。"
+            },
+            "on_failure": {
+              "description": "复核失败 / 超时处理",
+              "labels": [
+                "跟随全局",
+                "跳过本次插话",
+                "回退沿用初筛结果"
+              ],
+              "hint": "留空或跟随全局可继承；沿用初筛时，回放会明确标出“复核失败，沿用初筛结果”。"
+            }
           }
         }
       }
@@ -1010,7 +1094,7 @@
         "see9147262f": "设置判断规则与提示词；连接信息在全局“模型连接”板块配置。这里只判断是否接话，最终回复仍使用原会话的聊天模型、人格和工具。",
         "s3eec3e8a28": "评分与等待",
         "s7f8305a520": "权重决定各项的重要程度；最终分严格高于阈值，且不在冷却或暂停期间，才会尝试接话。",
-        "s794c08e40b": "模型服务、接口、密钥、超时和重试在“全局设置”中配置；本组可选择判断模式并覆盖提示词。",
+        "s794c08e40b": "本组可单独选择判断模式，共用全局“模型连接”中的连接信息；超时和重试沿用全局“判断规则”。本组提示词在下方“判断规则”中设置。",
         "sbdcfcf89c0": "智能插话时怎样说",
         "s1d17a5dcc2": "填写希望机器人接话时遵守的要求；多套提示词会随机选一套。",
         "s82ced76822": "作息管理",
@@ -1229,6 +1313,21 @@
         "schedule_choose_session": "请先选择会话。",
         "schedule_reallocation_saved": "已重新抽卡，共 {count} 个机会。",
         "decision_connection_title": "模型连接",
+        "replay_score_title": "本轮插话评分",
+        "replay_score_final": "最终分",
+        "replay_score_threshold": "阈值",
+        "replay_score_pass": "评分通过",
+        "replay_score_fail": "未通过",
+        "replay_score_factor": "评分项",
+        "replay_score_raw": "原始分",
+        "replay_score_weight": "权重",
+        "replay_score_effective": "有效分",
+        "replay_score_contribution": "最终贡献",
+        "replay_score_contribution_short": "贡献",
+        "replay_score_model": "模型判断",
+        "replay_score_activity": "群活跃",
+        "replay_score_energy": "机器人精力",
+        "replay_score_note": "负权重时，有效分 = 1 − 原始分；最终贡献 = |权重| × 有效分 ÷ 权重绝对值之和。表格最多显示 6 位有效数字，悬停可看完整数值。评分通过后，仍需后续步骤确认是否发出消息。",
         "decision_connection_hint": "只显示当前模式的连接信息；切换模式会保留已填写的内容。会话组共用这里的连接配置。",
         "decision_proxy_placeholder": "例如 http://127.0.0.1:7890；留空直连",
         "http_error_response_title": "服务返回的错误正文",
@@ -1243,7 +1342,25 @@
         "http_error_step_details": "完整步骤数据",
         "http_error_id_trimmed": "（标识过长，已截断）",
         "http_error_body_decoding": "正文包含无法解码的字节，已用替代字符显示。",
-        "astrbot_decision_default": "跟随 AstrBot 当前判断模型"
+        "astrbot_decision_default": "跟随 AstrBot 当前判断模型",
+        "review_title": "灰区 / 带图二次复核（实验性）",
+        "review_hint": "默认关闭。初筛接近阈值或消息需要看图时，再请多模态聊天模型复核；关闭时保留参数，会话组可独立开启。",
+        "review_group_hint": "复核使用的多模态聊天模型、超时和图片限制共用全局“二次复核”设置，这里可单独开关或调整本组规则。",
+        "review_inactive": "当前复核已关闭；已填写的规则会保留，重新开启后生效。",
+        "review_zero_weight": "当前模型权重为 0，不会执行初筛和二次复核。可在“评分与等待”中调整模型权重。",
+        "review_provider_missing": "请先在全局“灰区 / 带图二次复核”中选择多模态聊天模型。全局关闭时可先开启，选好模型后再关闭，本组仍可单独开启。",
+        "review_ready": "已选择复核模型；命中灰区或带图规则时复核，仍需通过智能插话的其他检查。",
+        "review_global_jump": "前往全局二次复核设置",
+        "replay_review_title": "二次复核",
+        "replay_review_gray_zone": "灰区",
+        "replay_review_missing_image_description": "缺少图片描述",
+        "replay_review_image_attached": "带图消息",
+        "replay_review_primary": "初筛模型分 {model} / 总分 {final}",
+        "replay_review_result": "复核模型分 {score}",
+        "replay_review_images": "图片 {submitted} / {candidate}",
+        "replay_review_skipped": "跳过 {count} 张",
+        "replay_review_fallback": "复核失败（{error}），已回退沿用初筛结果",
+        "replay_review_unknown_error": "原因未记录"
       },
       "runtime": {
         "s274d480aa7": "近期群消息可能与原生分支或主框架群上下文重叠；它们均为参考资料。",
@@ -1625,7 +1742,7 @@
         "s1d7daf26ca": "智能插话执行失败。",
         "s95a334ae19": "检查判断服务；若经常超时，可调整判断请求超时。",
         "s913e3118b5": "检查模型是否按要求返回 JSON 和有效分数。",
-        "s7bc542f1ff": "在判断模型设置中选择可用的模型提供商。",
+        "s7bc542f1ff": "在全局“模型连接”中选择可用的模型提供商。",
         "sb9feb6096f": "检查所选模型服务、连接和可用额度。",
         "s0e52f03ce8": "检查 Jev 接口、密钥、服务余额及 HTTP 状态。",
         "s8222646969": "填写兼容 Jev 的接口地址和密钥。",
@@ -2041,6 +2158,12 @@
           "copy": "复制反馈链接",
           "fallback": "如果链接没有打开，复制后粘贴到浏览器地址栏即可。报告问题时，写清插件版本、想做什么和遇到的情况。",
           "copy_failed": "请手动复制这个地址："
+        },
+        "review": {
+          "title": "灰区或带图时，多看一眼",
+          "body": "二次复核是默认关闭的实验功能。初筛分数靠近阈值，或表情包、截图缺少文字描述时，可再请一个多模态聊天模型判断要不要接话。\n\n开启后先选复核模型，再调整灰区范围和带图触发方式。会话组可独立开关和覆盖规则，共用全局的模型、超时与图片限制。",
+          "tip_title": "按需开启",
+          "tip": "先把初筛跑通，再按需开启复核；它会增加一次模型请求。复核失败时跳过插话还是沿用初筛，由你选择，回放会展示结果。"
         }
       },
       "static": {
@@ -2395,7 +2518,7 @@
     },
     "PROVIDER_MISSING": {
       "message": "判断模型未配置或不可用，本轮不插话；请检查所选模型提供商。",
-      "action": "在判断模型设置中选择可用的模型提供商。",
+      "action": "在全局“模型连接”中选择可用的模型提供商。",
       "tab": "interjection"
     },
     "MODEL_TIMEOUT": {
@@ -2697,6 +2820,51 @@
       "message": "智能插话图片准备失败，已跳过该图片；继续处理本轮请求。",
       "action": "",
       "tab": null
+    },
+    "REVIEW_TRIGGERED": {
+      "message": "一阶段初筛完成，进入二次复核。",
+      "action": "可在全局“灰区 / 带图二次复核”中调整触发范围和带图策略。",
+      "tab": "interjection"
+    },
+    "REVIEW_FALLBACK": {
+      "message": "复核失败，沿用初筛结果。",
+      "action": "检查全局“灰区 / 带图二次复核”的模型和超时设置；本次已沿用初筛结果。",
+      "tab": "interjection"
+    },
+    "REVIEW_FAILED": {
+      "message": "二次复核失败，本轮跳过插话。",
+      "action": "检查全局“灰区 / 带图二次复核”的模型、超时及失败处理。",
+      "tab": "interjection"
+    },
+    "REVIEW_IMAGE_SKIPPED": {
+      "message": "复核图片因数量、大小限制或读取失败而跳过。",
+      "action": "检查全局“灰区 / 带图二次复核”的图片数量和大小上限，并确认图片可以访问。",
+      "tab": "interjection"
+    },
+    "REVIEW_PROVIDER_MISSING": {
+      "message": "未选择复核模型，或复核模型不可用。",
+      "action": "在全局“灰区 / 带图二次复核”中选择可用的多模态聊天模型；全局关闭时可先开启，选好后再关闭，会话组仍可独立开启。",
+      "tab": "interjection"
+    },
+    "REVIEW_TIMEOUT": {
+      "message": "二次复核超时。",
+      "action": "在全局“灰区 / 带图二次复核”中检查模型连接，按需调整复核超时或减少图片。",
+      "tab": "interjection"
+    },
+    "REVIEW_IMAGES_UNAVAILABLE": {
+      "message": "本批图片无法用于复核。",
+      "action": "检查图片能否访问，在全局“灰区 / 带图二次复核”中核对单张大小上限。",
+      "tab": "interjection"
+    },
+    "REVIEW_MODEL_ERROR": {
+      "message": "复核模型请求失败。",
+      "action": "在全局“灰区 / 带图二次复核”中检查模型选择，并在 AstrBot 中确认模型连接及看图能力。",
+      "tab": "interjection"
+    },
+    "REVIEW_MODEL_INVALID": {
+      "message": "复核模型返回格式无效。",
+      "action": "检查全局“灰区 / 带图二次复核”的模型和提示词，确认模型支持结构化判断结果。",
+      "tab": "interjection"
     }
   },
   "tools": {

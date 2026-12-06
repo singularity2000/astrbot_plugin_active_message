@@ -5,6 +5,7 @@ from .i18n import catalog, display_text
 
 import copy
 import json
+import math
 import re
 import time
 import traceback
@@ -180,7 +181,54 @@ class TraceStore:
         preview["response_body"] = body[:left]
         return self._safe_json(preview)
 
+    def _decision_summary(self, data):
+        """Read only completed scores, before projecting or trimming the step body."""
+        if not isinstance(data, dict) or data.get("code") != "DECISION_COMPLETED":
+            return None
+        score = data.get("score")
+        number = lambda value: type(value) in (int, float) and math.isfinite(value)
+        if (not isinstance(score, dict) or not number(score.get("final"))
+                or not 0 <= score["final"] <= 1 or not number(data.get("threshold"))
+                or not 0 <= data["threshold"] <= 1 or type(data.get("triggered")) is not bool):
+            return None
+        summary = {"final": score["final"], "threshold": data["threshold"], "triggered": data["triggered"]}
+        factors = ("model", "activity", "energy")
+        sources = {"raw": score, **{key: score.get(key) for key in ("weights", "effective", "contributions")}}
+        for key, source in sources.items():
+            if isinstance(source, dict):
+                values = {factor: source[factor] for factor in factors if number(source.get(factor))}
+                if values:
+                    summary[key] = values
+        if number(score.get("denominator")) and score["denominator"] > 0:
+            summary["denominator"] = score["denominator"]
+        if number(data.get("latency_ms")) and data["latency_ms"] >= 0:
+            summary["latency_ms"] = data["latency_ms"]
+        if isinstance(data.get("model"), str) and data["model"]:
+            summary["model"] = sanitize_http_response(data["model"], self.secrets)[:256]
+        review = data.get("review")
+        if isinstance(review, dict) and type(review.get("triggered")) is bool:
+            from .review import safe_review_text
+            compact = {"triggered": review["triggered"]}
+            for key in ("primary_model_score", "primary_final_score", "review_model_score"):
+                if number(review.get(key)) and 0 <= review[key] <= 1:
+                    compact[key] = review[key]
+            for key in ("review_latency_ms", "images_candidate", "images_submitted", "images_skipped"):
+                value = review.get(key)
+                if number(value) and value >= 0 and (key == "review_latency_ms" or type(value) is int):
+                    compact[key] = min(value, 1e12)
+            for key in ("primary_model", "review_model", "review_reason", "fallback_error"):
+                if isinstance(review.get(key), str):
+                    compact[key] = safe_review_text(review[key], self.secrets, 300 if key == "review_reason" else 256)
+            if type(review.get("fallback_used")) is bool:
+                compact["fallback_used"] = review["fallback_used"]
+            if isinstance(review.get("reasons"), list):
+                compact["reasons"] = [item for item in review["reasons"][:3] if isinstance(item, str) and
+                                      item in {"gray_zone", "missing_image_description", "image_attached"}]
+            summary["review"] = compact
+        return summary
+
     def add(self, run_id, label, data=None, *, raw=False, terminal=False, key=None, tone="neutral"):
+        summary = self._decision_summary(data)
         label = display_text(label)
         self._prune()
         run = self.runs.get(run_id)
@@ -190,6 +238,14 @@ class TraceStore:
                 self.runs[run_id] = run
                 self.sizes[run_id] = 512
         if not run: return
+        if run["kind"] == "interjection" and summary is not None:
+            previous_summary = run.get("decision_summary")
+            def summary_size(value):
+                if value is None:
+                    return 0
+                return len(json.dumps({"decision_summary": value}, ensure_ascii=False).encode("utf-8")) + 128
+            self.sizes[run_id] += summary_size(summary) - summary_size(previous_summary)
+            run["decision_summary"] = summary
         existing = next((i for i, step in enumerate(run["steps"]) if step.get("key") == key), None) if key else None
         previous = run["steps"][existing] if existing is not None else None
         previous_size = len(json.dumps(previous, ensure_ascii=False).encode("utf-8")) + 128 if previous else 0
@@ -201,6 +257,7 @@ class TraceStore:
         if existing is None and len(run["steps"]) >= (1000 if terminal else 997):
             run["steps_omitted"] = run.get("steps_omitted", 0) + 1
             if not terminal:
+                self._prune()
                 return
             # Preserve the final failure/summary even after a long tool loop.
             removed = run["steps"].pop()
@@ -266,7 +323,10 @@ class TraceStore:
         run = self.runs.get(run_id)
         if not run or index < 0 or index >= len(run["steps"]):
             return None
-        return copy.deepcopy(run["steps"][index])
+        step = copy.deepcopy(run["steps"][index])
+        if "decision_summary" in run:
+            step["decision_summary"] = copy.deepcopy(run["decision_summary"])
+        return step
 
     def get(self, run_id):
         self._prune()
@@ -284,6 +344,12 @@ REPEAT_CODES = {"COOLDOWN", "AGENT_ACTIVE", "PROVIDER_MISSING", "MODEL_TIMEOUT",
 
 
 LOG_FIELD_LABELS = {
+    "review": "二次复核", "reasons": "复核触发原因", "caption_status": "本批图片描述", "image_mode": "带图触发方式",
+    "primary_model_score": "初筛模型分", "primary_final_score": "初筛最终分",
+    "primary_model": "初筛模型", "review_model": "复核模型", "review_model_score": "复核模型分",
+    "review_reason": "复核理由", "review_latency_ms": "复核耗时(ms)",
+    "images_candidate": "候选图片", "images_submitted": "已附图片", "images_skipped": "跳过图片",
+    "fallback_used": "沿用初筛", "fallback_error": "复核失败代码",
     "sid": "会话", "run_id": "本轮", "explanation": "说明", "reason": "原因",
     "outcome": "本轮结果", "result": "执行结果", "sent": "已确认发送", "failed": "执行异常",
     "trigger_type": "触发方式", "manual_test": "手动测试", "quota_counted": "本条扣除主动额度",

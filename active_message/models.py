@@ -66,6 +66,7 @@ class MessageObservation:
     sender_id: str
     sender_name: str
     text: str
+    images: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -84,6 +85,9 @@ class SessionRuntimeState:
     generation: int = 0
     pending_task: Any = None
     batch_started_at: float | None = None
+    batch_images: list[str] = field(default_factory=list)
+    batch_image_counts: dict[str, int] = field(default_factory=dict)
+    batch_captions: dict[str, str] = field(default_factory=dict)
     judging: bool = False
     evaluation_lock: Any = None
     agent_active: bool = False

@@ -654,7 +654,7 @@ td.sid {
 .trace-detail h3 {
   overflow-wrap:anywhere
 }
-.trace-detail>button {
+.trace-step-detail>button {
   margin-top:16px
 }
 .modal-layer {
@@ -1787,6 +1787,38 @@ input[type=checkbox].capsule-switch:checked::before { left:23px; background:var(
 .trace-http-response { margin-block:12px; }
 .trace-http-response h4 { margin-block:8px; }
 .trace-http-response .http-response-body { white-space:pre-wrap; overflow-wrap:anywhere; border-inline-start:3px solid var(--accent); padding:12px; }
+.trace-decision-summary { margin-bottom:16px; padding:10px 12px; border:1px solid var(--line); border-inline-start:3px solid var(--teal); background:var(--panel-bg); min-width:0; }
+.trace-score-head,.trace-score-outcome,.trace-score-meta { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 12px; min-width:0; }
+.trace-score-head { justify-content:space-between; }
+.trace-score-head h3 { margin:0; font-size:14px; }
+.trace-score-outcome { margin:6px 0; }
+.trace-score-outcome>span { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 8px; min-width:0; }
+.trace-score-outcome small,.trace-score-meta,.trace-score-note { color:var(--muted); font-size:11px; }
+.trace-score-outcome strong { font-size:14px; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.trace-score-final strong { color:var(--teal); font-size:20px; line-height:1.3; }
+.trace-score-meta { margin-bottom:6px; overflow-wrap:anywhere; }
+.trace-score-table-wrap { overflow-x:auto; }
+.trace-score-table { width:100%; font-size:11px; line-height:1.5; font-variant-numeric:tabular-nums; }
+.trace-score-table th,.trace-score-table td { padding:5px 6px; text-align:end; white-space:nowrap; }
+.trace-score-table th { white-space:normal; overflow-wrap:anywhere; }
+.trace-score-table th:first-child { text-align:start; }
+.trace-score-table tbody th { background:transparent; font-weight:500; }
+.trace-score-table tbody tr:last-child th { border-bottom:0; }
+.score-column-compact { display:none; }
+.trace-score-note { display:block; margin-top:6px; line-height:1.5; }
+.trace-step-detail { min-width:0; }
+@media(max-width:700px) {
+  .trace-toolbar>.actions { flex-wrap:wrap; max-width:100%; }
+  .trace-decision-summary { padding:8px; }
+  .trace-score-table th,.trace-score-table td { padding:5px 4px; }
+}
+@media(max-width:360px) {
+  .trace-score-table { table-layout:fixed; font-size:10.5px; }
+  .trace-score-table th:first-child { width:28%; }
+  .trace-score-table th,.trace-score-table td { padding:5px 3px; }
+  .score-column-full { display:none; }
+  .score-column-compact { display:inline; }
+}
 .http-response-details { margin-top:12px; }
 .http-response-details>summary { cursor:pointer; padding-block:8px; }
 .date-range-control>button { flex:none; min-height:34px; padding:4px 9px; font-size:12px; }
@@ -1799,3 +1831,20 @@ input[type=checkbox].capsule-switch:checked::before { left:23px; background:var(
 }
 
 .settings-grid>.decision-proxy-field { grid-column:1; }
+
+.review-settings>.field-wide { grid-column:1/-1; }
+.review-settings .field-hint { line-height:1.5; }
+.review-state { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; padding-top:8px; }
+.review-state>p { flex:1 1 260px; margin:0; font-size:12px; overflow-wrap:anywhere; }
+.review-state>button { max-width:100%; white-space:normal; }
+.trace-review { margin-top:10px; padding:9px 10px; border:1px solid var(--line); border-radius:var(--radius); background:var(--surface); font-size:12px; overflow-wrap:anywhere; min-width:0; }
+.trace-review-head,.trace-review-comparison,.trace-review-meta { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 8px; min-width:0; }
+.trace-review-head>strong { color:var(--teal); }
+.trace-review-tag { padding:1px 6px; border-radius:3px; color:var(--accent); background:var(--accent-soft); font-size:11px; }
+.trace-review-comparison { margin:7px 0 4px; font-variant-numeric:tabular-nums; }
+.trace-review-comparison>span,.trace-review-comparison>strong,.trace-review-meta>span { min-width:0; }
+.trace-review-arrow { color:var(--muted); }
+.trace-review-meta { color:var(--muted); font-size:11px; }
+.trace-review-warning { margin:7px 0 0; padding:6px 8px; border-inline-start:2px solid var(--warning); background:var(--warning-bg); color:var(--warning); }
+.trace-review-reason { margin:7px 0 0; padding-top:6px; border-top:1px solid var(--line); white-space:pre-wrap; }
+@media(max-width:360px) { .trace-review { padding:7px; } }
