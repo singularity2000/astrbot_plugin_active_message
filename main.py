@@ -48,6 +48,7 @@ from .active_message.review import (
     resolve_images, review_reasons, safe_review_text,
 )
 from .active_message.storage import JsonStateFile
+from .active_message.history import DeliveryHistory
 from .active_message.schedule import (
     DeadlineAlarm, PROACTIVE_SCHEDULE_VERSION, choose_proactive_schedule,
     current_mood, get_timezone, in_time_ranges, parse_time_ranges,
@@ -79,6 +80,10 @@ class ActiveMessagePlugin(Star):
         self.traces = TraceStore(self.settings.raw.get("diagnostics"), self.plugin_config.decision.api_keys)
         self.decision_client = DecisionClient(context, capture=self._capture, report=self._decision_report)
         self.observer = Observability(getattr(self, "logger", fallback_logger))
+        self.delivery_history = DeliveryHistory(
+            StarTools.get_data_dir(PLUGIN_ID) / "proactive_history.json",
+            context.conversation_manager, self.observer,
+        )
         self.observer.sink = self._trace_log
         self._settings_lock = asyncio.Lock()
         self._updating = False
@@ -760,6 +765,8 @@ class ActiveMessagePlugin(Star):
     @filter.on_llm_request(priority=-100)
     async def prepare_schedule_tools(self, event: AstrMessageEvent, req: ProviderRequest) -> None:
         sid = event.unified_msg_origin
+        if self._available():
+            await self.delivery_history.project(req)
         if req.func_tool:
             # Copy the request's tool set; never mutate the global/native registry.
             req.func_tool = ToolSet(list(req.func_tool.tools))

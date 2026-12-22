@@ -235,6 +235,8 @@ async def run_proactive_agent(plugin: Any, sid: str, meta: dict[str, Any]) -> No
                 prompt=PROACTIVE_USER_PROMPT.format(cron_job=json.dumps(cron_meta, ensure_ascii=False)),
             )
             request.func_tool = ToolSet()
+            # Proactive runs bypass the ordinary request hook.
+            await plugin.delivery_history.project(request)
             request.func_tool.add_tool(context.get_llm_tool_manager().get_builtin_tool(SendMessageToUserTool)
                                        if legacy else SendMessageToUserTool())
             progress.enter("build", tool_timeout_seconds=build_cfg.tool_call_timeout,
@@ -390,6 +392,7 @@ async def persist_proactive_message(
     if not isinstance(content, str) or not content:
         return
     sid, cid = event.unified_msg_origin, meta["history_conversation_id"]
+    sent_at = plugin._now(sid)
     # The caller already owns the session lock. Serialize callbacks within this
     # run too, and bind writes to its original branch rather than a new selection.
     async with meta.setdefault("history_lock", asyncio.Lock()):
@@ -410,6 +413,7 @@ async def persist_proactive_message(
             await manager.update_conversation(sid, cid, history=history)
             saved.add(key)
             meta.setdefault("history_failed", set()).discard(key)
+            await plugin.delivery_history.record(cid, history, meta, sent_at)
             plugin.observer.log("debug", "PROACTIVE_HISTORY_SAVED", sid=sid, run_id=meta["run_id"], conversation_id=cid)
         except Exception as exc:
             # Delivery already succeeded; a storage failure must not retry a send.
